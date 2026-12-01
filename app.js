@@ -1,7 +1,7 @@
 'use strict';
 /* Reelox Admin app. Talks to the Apps Script server (actions starting with "admin."). */
 const API = 'https://script.google.com/macros/s/AKfycbyiY_4JR7Sls5neh_aR6px7hG9W-yG9YKbwjm31AhoeMcuIiqPxOzWF9WRaGavWC6Vn/exec';
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 
 /* ---------- tiny helpers ---------- */
@@ -819,7 +819,7 @@ function voiceStart() {
   rec.interimResults = true; rec.continuous = true; rec.maxAlternatives = 3;
   VOICE = { rec: rec, text: '', alts: [], done: false };
   const sh = openSheet('Listening...', '<div class="stack" style="align-items:center;text-align:center;gap:16px"><div class="mic-pulse" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div>' +
-    '<p class="sub" id="vHint" style="margin:0">Say it like: “40 hazar MovesMethod se aaye” or “SSD kharida 10,000”</p><p id="vText" class="h" style="min-height:48px;margin:0" aria-live="polite"></p>' +
+    '<p class="sub" id="vHint" style="margin:0">Money, questions, tasks, revisions, leaves… e.g. “40 hazar MovesMethod se aaye” or “Is mahine kitna profit hua?”</p><p id="vText" class="h" style="min-height:48px;margin:0" aria-live="polite"></p>' +
     '<div class="row" style="width:100%"><button type="button" class="btn sec grow" id="vCancel">Cancel</button><button type="button" class="btn pri grow" id="vDone">Done</button></div></div>');
   $('#vCancel', sh).onclick = () => { if (VOICE) { VOICE.done = true; try { VOICE.rec.abort(); } catch (e) {} VOICE = null; } closeSheet(); };
   $('#vDone', sh).onclick = () => voiceStop();
@@ -850,14 +850,12 @@ function voiceFinish() {
   VOICE.done = true; VOICE = null;
   closeSheet(true);
   if (!text) { toast('I didn’t hear anything. Try again.'); return; }
-  let p = voiceParse(text, voiceLists());
-  if (!p.amount) for (const a of alts) { const q = voiceParse(a, voiceLists()); if (q.amount) { p = q; break; } }
-  voiceConfirm(p);
+  voiceRoute(text, alts);
 }
 function voiceTypeSheet(text, msg) {
-  const sh = openSheet('Add by voice or text', '<p class="sub" style="margin:0">' + esc(msg || 'Type it, or tap the mic on your keyboard and speak.') + '</p><textarea class="input" id="vType" rows="3" placeholder="e.g. 40 hazar MovesMethod se aaye">' + esc(text || '') + '</textarea><button type="button" class="btn pri block" id="vGo">Fill it in</button>');
+  const sh = openSheet('Add by voice or text', '<p class="sub" style="margin:0">' + esc(msg || 'Type it, or tap the mic on your keyboard and speak.') + '</p><textarea class="input" id="vType" rows="3" placeholder="e.g. Muzammil ko hook ad assign karo, MovesMethod, Friday tak">' + esc(text || '') + '</textarea><button type="button" class="btn pri block" id="vGo">Fill it in</button>');
   setTimeout(() => $('#vType') && $('#vType').focus(), 50);
-  $('#vGo', sh).onclick = () => { const t = $('#vType', sh).value.trim(); if (!t) return; closeSheet(true); voiceConfirm(voiceParse(t, voiceLists())); };
+  $('#vGo', sh).onclick = () => { const t = $('#vType', sh).value.trim(); if (!t) return; closeSheet(true); voiceRoute(t, []); };
 }
 async function voiceConfirm(p) {
   if (p.currency === 'USD' && !p.rate) { try { const r = store.get('rate'); if (r && Date.now() - r.t < 6 * 3600 * 1000) p.rate = r.rate; else { const j = await api('rate'); p.rate = j.rate; store.set('rate', { rate: j.rate, t: Date.now() }); } } catch (e) { p.rate = 280; } }
@@ -894,6 +892,285 @@ async function voiceConfirm(p) {
     const obs = new MutationObserver(() => { if (!document.body.contains(sh)) { stop(); obs.disconnect(); } });
     obs.observe(document.body, { childList: true, subtree: true });
   }
+}
+
+/* ---------- VOICE COMMANDS: questions, screens and actions (free, rules only) ---------- */
+const VC_WORDNUM = { one: 1, two: 2, three: 3, four: 4, five: 5, ek: 1, do: 2, teen: 3, char: 4, chaar: 4, panch: 5, first: 1, second: 2, third: 3, pehla: 1, pehli: 1, dusra: 2, doosra: 2, dusri: 2, teesra: 3, teesri: 3 };
+const VC_DAYS = [['sunday', 'itwar', 'itwaar', 'itvaar'], ['monday', 'peer', 'pir', 'somvar'], ['tuesday', 'mangal', 'mangalvar'], ['wednesday', 'budh', 'budhvar', 'buddh'], ['thursday', 'jumerat', 'jumeraat', 'jumeirat'], ['friday', 'juma', 'jumma', 'jummah'], ['saturday', 'hafta', 'hafte', 'sanichar']];
+const VC_MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+function vcYmd(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function vcDates(low) {
+  const out = [];
+  const base = new Date(); base.setHours(12, 0, 0, 0);
+  const add = (n) => { const d = new Date(base); d.setDate(d.getDate() + n); return d; };
+  const re = /\b(aaj|today|kal|tomorrow|parson|parso|day after tomorrow|(\d{1,2})\s*(?:st|nd|rd|th)?\s*(?:tareekh|tarikh|tarik|date|ko)?\s*(jan\w*|feb\w*|mar\w*|apr\w*|may|jun\w*|jul\w*|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*)?|sunday|itwaa?r|itvaar|monday|peer|pir|somvar|tuesday|mangal(?:var)?|wednesday|budd?h(?:var)?|thursday|jumee?ra+t|jumeirat|friday|jumm?ah?|saturday|haft[ae]|sanichar)\b/g;
+  let m;
+  while ((m = re.exec(low))) {
+    const w = m[1];
+    if (w === 'aaj' || w === 'today') out.push(add(0));
+    else if (w === 'kal' || w === 'tomorrow') out.push(add(1));
+    else if (/^(parson|parso|day after tomorrow)$/.test(w)) out.push(add(2));
+    else if (m[2]) {
+      const day = Number(m[2]);
+      if (day < 1 || day > 31) continue;
+      const after = low.slice(m.index + m[0].length, m.index + m[0].length + 3);
+      if (!m[3] && !/tareekh|tarikh|tarik|date|\bko\b|st|nd|rd|th/.test(m[0]) && !/^\s*(tak|se)\b/.test(after)) continue;
+      const d = new Date(base);
+      if (m[3]) { d.setMonth(VC_MONTHS.indexOf(m[3].slice(0, 3))); d.setDate(day); if (d < add(-1)) d.setFullYear(d.getFullYear() + 1); }
+      else { d.setDate(day); if (d < add(0)) d.setMonth(d.getMonth() + 1, day); }
+      out.push(d);
+    } else {
+      const idx = VC_DAYS.findIndex((names) => names.some((n) => new RegExp('^' + n.replace(/a+/g, 'a+') + '$').test(w) || w.indexOf(n) === 0));
+      if (idx > -1) { let diff = (idx - base.getDay() + 7) % 7; if (diff === 0) diff = 7; out.push(add(diff)); }
+    }
+  }
+  return out.map(vcYmd);
+}
+async function vcGet(key, action, params, ttl) {
+  const c = store.get('vc.' + key);
+  if (c && Date.now() - c.t < (ttl || 60000)) return c.d;
+  const d = await api(action, params || {});
+  store.set('vc.' + key, { d: d, t: Date.now() });
+  return d;
+}
+function vcForget() { Object.keys(localStorage).filter((k) => k.indexOf('rx.vc.') === 0 || k.indexOf('rx.cache.') === 0).forEach((k) => localStorage.removeItem(k)); }
+async function vcTeam() { try { const d = await vcGet('team', 'team', {}, 600000); return (d.team || []).filter((p) => p.active !== false).map((p) => p.name); } catch (e) { return []; } }
+function vcFindPerson(low, names) {
+  let best = '';
+  names.forEach((n) => {
+    const parts = n.toLowerCase().split(/\s+/).filter((p) => p.length >= 3 && p !== 'abu' && p !== 'muhammad' && p !== 'raja');
+    if (!best && (low.indexOf(n.toLowerCase()) > -1 || parts.some((p) => new RegExp('\\b' + p.slice(0, Math.max(4, p.length - 1))).test(low)))) best = n;
+  });
+  return best;
+}
+function vcMonth() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); }
+function vcSpeak(text) {
+  if (store.get('voiceSpeak', true) === false || !window.speechSynthesis) return;
+  try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text.replace(/Rs /g, 'rupees ').replace(/·/g, ',')); u.lang = 'en-IN'; u.rate = 1; speechSynthesis.speak(u); } catch (e) { /* ignore */ }
+}
+function vcAnswer(title, lines, spoken) {
+  const sh = openSheet(title, lines.map((l) => '<p class="' + (l.big ? 'big' : '') + '" style="margin:0">' + l.html + '</p>').join('') +
+    '<div class="row"><button type="button" class="btn sec grow" id="vaMute">' + (store.get('voiceSpeak', true) === false ? 'Turn voice on' : 'Mute voice') + '</button><button type="button" class="btn pri grow" id="vaOk">OK</button></div>');
+  $('#vaOk', sh).onclick = () => { try { speechSynthesis.cancel(); } catch (e) {} closeSheet(); };
+  $('#vaMute', sh).onclick = (e) => { const on = store.get('voiceSpeak', true) === false; store.set('voiceSpeak', on); try { speechSynthesis.cancel(); } catch (x) {} e.currentTarget.textContent = on ? 'Mute voice' : 'Turn voice on'; if (on) vcSpeak(spoken); };
+  vcSpeak(spoken);
+}
+/* confirm card for actions: shows what will happen, runs by itself after 3 s unless you touch it */
+function vcAction(title, rows, run, opts) {
+  opts = opts || {};
+  const sh = openSheet(title,
+    (opts.field ? '<label class="field">' + esc(opts.field.label) + (opts.field.multi ? '<textarea class="input" id="vaField" rows="3">' + esc(opts.field.value) + '</textarea>' : '<input class="input" id="vaField" value="' + esc(opts.field.value) + '">') + '</label>' : '') +
+    '<div class="card tight" style="box-shadow:none">' + rows.filter((r) => r[1] !== undefined && r[1] !== '').map((r) => '<div class="list-row"><span class="grow sub">' + esc(r[0]) + '</span><span class="strong" style="text-align:right">' + esc(r[1]) + '</span></div>').join('') + '</div>' +
+    '<div><div class="barbox"><div class="bar" id="vBar" style="width:0%;transition:width 3s linear"></div></div><p class="sub" id="vCount" style="margin:8px 0 0">Doing it in 3 seconds… touch anything to stop</p></div>' +
+    '<div class="row"><button type="button" class="btn sec grow" id="vNo">Cancel</button><button type="button" class="btn pri grow" id="vGo">' + esc(opts.go || 'Do it now') + '</button></div>');
+  let timer = null;
+  const stop = (msg) => { if (timer) { clearTimeout(timer); timer = null; const b = $('#vBar', sh); if (b) { b.style.transition = 'none'; b.style.width = '0%'; } const c = $('#vCount', sh); if (c && msg !== false) c.textContent = 'Paused. Check it, then tap ' + (opts.go || 'Do it now') + '.'; } };
+  const go = async () => {
+    stop(false);
+    const btn = $('#vGo', sh); busy(btn, true);
+    try {
+      const msg = await run(opts.field ? $('#vaField', sh).value.trim() : null);
+      closeSheet(); vcForget(); if (msg) toast(msg); route();
+    } catch (ex) { busy(btn, false); const c = $('#vCount', sh); c.className = 'err'; c.textContent = ex instanceof OfflineError ? 'You’re offline. Connect and try again.' : ex.message; }
+  };
+  $('#vNo', sh).onclick = () => { stop(false); closeSheet(); };
+  $('#vGo', sh).onclick = go;
+  if (opts.field) { $('#vaField', sh).addEventListener('focus', () => stop()); $('#vaField', sh).addEventListener('input', () => stop()); }
+  requestAnimationFrame(() => { const b = $('#vBar', sh); if (b) b.style.width = '100%'; });
+  timer = setTimeout(() => { if ($('#vGo')) go(); }, 3000);
+  const obs = new MutationObserver(() => { if (!document.body.contains(sh)) { stop(false); obs.disconnect(); } });
+  obs.observe(document.body, { childList: true, subtree: true });
+}
+function vcHelp(heard) {
+  vcAnswer('I didn’t catch that', [{ html: '<span class="sub">You said: “' + esc(heard) + '”</span>' }, { html: 'Try things like:<br>• <b>40 hazar MovesMethod se aaye</b><br>• <b>Is mahine kitna profit hua?</b><br>• <b>Muzammil ko hook ad assign karo, MovesMethod, Friday tak</b><br>• <b>Hook ad v3 revision round 2</b><br>• <b>Shan ki leave approve karo</b><br>• <b>Payroll kholo</b>' }], 'Sorry, I didn’t understand. Try again.');
+}
+const VC_SCREENS = [[/\b(payroll|salar(y|ies)|tankhwa)\b/, '#/payroll'], [/\b(leaves?|chutt?i|chhutti)\b/, '#/attendance?leaves'], [/\b(attendance|hazri|haaziri|calendar)\b/, '#/attendance'], [/\binvoices?\b/, 'invoices'], [/\b(clients?)\b/, 'clients'], [/\b(money|paise|paisay|hisab|hisaab|kharche|expenses?)\b/, '#/money'], [/\b(team|editors?)\b/, '#/team'], [/\b(tasks?|notion|deadlines?)\b/, '#/tasks'], [/\b(reports?|excel)\b/, '#/reports'], [/\b(alerts?|notifications?)\b/, '#/alerts'], [/\b(settings?)\b/, '#/settings'], [/\b(budgets?|recurring)\b/, '#/plan'], [/\b(home|dashboard)\b/, '#/home']];
+async function voiceRoute(text, alts) {
+  const low = ' ' + text.toLowerCase().replace(/[’']/g, '').replace(/[?.!,]/g, ' $& ') + ' ';
+  const isQuestion = /\?|\b(kitna|kitne|kitni|kaun|kon|kaunse|konse|kaun se|kya|kyaa|how much|how many|who|which|what|batao|bata do|bataiye|btao|status)\b/.test(low);
+  const wantsScreen = /\b(kholo|khol do|kholdo|dikhao|dikha do|open|show me|le chalo|chalo|go to|par jao|pe jao)\b/.test(low);
+  try {
+    // 1. open a screen
+    if (wantsScreen && !/\b(kitna|kitne|kaun)\b/.test(low)) {
+      if (/\b(leaderboard|ranking|rank)\b/.test(low)) return vcAskBoard();
+      const hit = VC_SCREENS.find(([re]) => re.test(low));
+      if (hit) {
+        closeSheet(true);
+        if (hit[1] === 'invoices' || hit[1] === 'clients') { mon.tab = hit[1]; if (location.hash.indexOf('#/money') === 0) route(); else location.hash = '#/money'; }
+        else if (location.hash === hit[1]) route(); else location.hash = hit[1];
+        return;
+      }
+    }
+    // 2. announcement
+    if (/\b(announce|announcement|elaan|ailan)\b/.test(low)) {
+      const msg = text.replace(/^.*?\b(announce(ment)?|elaan|ailan)\b\s*(karo|kar do|karna|that|ke|:)?\s*:?\s*/i, '').replace(/\s*\b(announce|announcement)\s*(karo|kar do)\s*$/i, '').trim();
+      return vcAction('Post announcement', [['Shows on', 'every office PC']], async (val) => { if (!val) throw new Error('Say what to announce.'); await api('announce', { message: val }); return 'Announcement posted'; }, { field: { label: 'Message', value: msg.charAt(0).toUpperCase() + msg.slice(1), multi: true }, go: 'Post now' });
+    }
+    const names = await vcTeam();
+    const person = vcFindPerson(low, names);
+    const am = voiceAmount(text);
+    // 3. revision
+    if (/\brevisions?\b/.test(low) && !isQuestion) return vcRevision(text, low);
+    // 4. assign a task
+    if (/\b(assign|assigned|task de|task do|task dedo|kaam de|kaam do|kaam dedo)\b/.test(low) || (/\b(edit|bana|banao|banana|kaam|task|video|ad|hook|reel|podcast)\s+(do|de|dedo|de do|karo|kar do|karwao)\b/.test(low) && !am.amount && !isQuestion)) {
+      if (!person) throw new Error('Who should get the task? Say an editor’s name.');
+      const lists = voiceLists();
+      let notionClients = [];
+      try { notionClients = ((await vcGet('tasks', 'tasks', {}, 300000)).tasks || []).map((t) => t.client).filter(Boolean); } catch (e) { /* offline: sheet list only */ }
+      const allClients = (lists.clients || []).concat(notionClients).filter((c, i, arr) => arr.indexOf(c) === i);
+      const client = allClients.find((c) => { const cc = c.toLowerCase().replace(/[^a-z0-9]/g, ''); const f = c.toLowerCase().split(/\s+/)[0]; return low.replace(/[^a-z0-9]/g, '').indexOf(cc) > -1 || (f.length >= 4 && new RegExp('\\b' + f).test(low)); }) || '';
+      const type = /\b(long|podcast|youtube|vsl|documentary)\b/.test(low) ? 'Long Form' : /\b(ads?|advert)\b/.test(low) ? 'Ad' : /\b(hooks?|short|reels?|shorts|tiktok)\b/.test(low) ? 'Short Form' : 'Other';
+      const due = vcDates(low).pop() || '';
+      const pFirst = person.toLowerCase().split(/\s+/).filter((p) => p.length >= 3 && p !== 'abu');
+      let title = text.replace(new RegExp('\\b(' + [person].concat(pFirst).concat(client ? [client].concat(client.split(/\s+/)) : []).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')\\b', 'gi'), ' ')
+        .replace(/\b(ko|ke|ki|ka|ne|liye|assign|assigned|karo|kar do|kardo|task|de do|dedo|do|de|kaam|for|to|please|by|tak|due|client|aaj|kal|parson|today|tomorrow|sunday|monday|tuesday|wednesday|thursday|friday|saturday|juma|jumma|peer|mangal|budh|jumerat|hafta|itwar|\d{1,2}\s*(st|nd|rd|th)?\s*(tareekh|tarikh|date)?)\b/gi, ' ').replace(/[,.:;]+/g, ' ').replace(/\s+/g, ' ').trim();
+      title = title ? title.charAt(0).toUpperCase() + title.slice(1) : '';
+      return vcAction('Assign a Notion task', [['Editor', person], ['Client', client || '–'], ['Video type', type], ['Due', due ? dayLabel(due) : '–'], ['Status', 'To do']],
+        async (val) => { if (!val) throw new Error('Type the task name.'); const j = await api('taskCreate', { name: person, title: val, client: client, type: type, due: due }); return 'Task added in Notion for ' + j.name; },
+        { field: { label: 'Task', value: title }, go: 'Add task' });
+    }
+    // 5. leaves
+    if (/\b(leaves?|chutt?i|chhutti|chutti|off)\b/.test(low) && person && !isQuestion) {
+      const yes = /\b(approve|approved|manzoor|accept|allow|haan|ok)\b/.test(low), no = /\b(decline|reject|cancel|mana|nahi|nahin|deny)\b/.test(low);
+      if (yes || no) {
+        const d = await api('leaves');
+        const req = (d.pending || []).find((r) => r.name === person);
+        if (!req) throw new Error('There’s no pending leave request from ' + person + '.');
+        return vcAction(yes ? 'Approve leave' : 'Decline leave', [['Editor', person], ['Dates', dayLabel(req.from) + (req.to && req.to !== req.from ? ' – ' + dayLabel(req.to) : '')], ['Reason', req.reason || '–']],
+          async () => { await api('leaveDecide', { row: req.row, approve: yes }); return yes ? 'Leave approved' : 'Leave declined'; }, { go: yes ? 'Approve' : 'Decline' });
+      }
+      const ds = vcDates(low);
+      if (!ds.length) throw new Error('Which day is the leave? Say “kal”, “Friday” or a date.');
+      const from = ds[0], to = ds[ds.length - 1] < from ? from : ds[ds.length - 1];
+      return vcAction('Add approved leave', [['Editor', person], ['Dates', dayLabel(from) + (to !== from ? ' – ' + dayLabel(to) : '')], ['Salary', 'No cut']],
+        async () => { await api('leaveAdd', { name: person, from: from, to: to }); return 'Leave added for ' + person; }, { go: 'Add leave' });
+    }
+    // 6. salary advance
+    if (/\badvance\b/.test(low) && person && am.amount && !isQuestion) {
+      const nums = (low.match(/\d[\d,]*(\.\d+)?\s*(k|hazar|hazaar|thousand|lakh)?/g) || []).map((s) => voiceAmount(s).amount).filter(Boolean);
+      const cutM = low.match(/(?:har mahine|monthly|per month|mahina|mahine)\D{0,12}(\d[\d,]*\s*(?:k|hazar|hazaar|thousand)?)/) || low.match(/(\d[\d,]*\s*(?:k|hazar|hazaar|thousand)?)\s*(?:har mahine|monthly|per month|mahina|mahine)/);
+      const cut = cutM ? voiceAmount(cutM[1]).amount : 0;
+      const amount = cut ? Math.max.apply(null, nums.filter((n) => n !== cut).concat([0])) || am.amount : am.amount;
+      return vcAction('Give salary advance', [['Editor', person], ['Advance', pkr(amount)], ['Cut each month', cut ? pkr(cut) : 'Full amount next salary']],
+        async () => { await api('advanceAdd', { name: person, amount: amount, cut: cut || amount, note: 'Added by voice' }); return 'Advance saved for ' + person; }, { go: 'Save advance' });
+    }
+    // 7. salary paid
+    if (/\b(salary|salaries|tankhwa|tankha|tankhwah)\b/.test(low) && /\b(paid|pay|de di|dedi|de do|di|diya|clear|mark|bhej)\b/.test(low) && person && !am.amount && !isQuestion) {
+      const month = vcMonth();
+      return vcAction('Mark salary paid', [['Editor', person], ['Month', new Date().toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })], ['Also adds', 'the payment to Money']],
+        async () => { await api('payrollPay', { month: month, name: person }); return person + ' marked paid'; }, { go: 'Mark paid' });
+    }
+    // 8. invoice
+    if (/\binvoice\b/.test(low) && am.amount && !isQuestion) {
+      const p = voiceParse(text, voiceLists());
+      const client = (voiceLists().clients || []).find((c) => low.replace(/[^a-z0-9]/g, '').indexOf(c.toLowerCase().replace(/[^a-z0-9]/g, '')) > -1 || new RegExp('\\b' + c.toLowerCase().split(/\s+/)[0]).test(low)) || '';
+      if (!client) throw new Error('Which client is the invoice for?');
+      const due = vcDates(low).pop() || '';
+      let rate = null;
+      if (p.currency === 'USD') { try { const r = store.get('rate'); rate = r && Date.now() - r.t < 6 * 3600 * 1000 ? r.rate : (await api('rate')).rate; } catch (e) { rate = 280; } }
+      return vcAction('New invoice', [['Client', client], ['Amount', p.currency === 'USD' ? '$' + am.amount + ' ≈ ' + pkr(am.amount * rate) : pkr(am.amount)], ['Due', due ? dayLabel(due) : '–']],
+        async (val) => { await api('invoiceAdd', { client: client, amount: am.amount, currency: p.currency, rate: rate, desc: val || '', due: due }); return 'Invoice saved'; }, { field: { label: 'Description (optional)', value: '' }, go: 'Save invoice' });
+    }
+    // 9. budget
+    if (/\bbudget\b/.test(low) && am.amount && !isQuestion) {
+      const lists = voiceLists();
+      let name = /\b(personal|total|overall)\b/.test(low) ? 'Personal total' : '';
+      if (!name) { const cats = VOICE_CATS.filter(([cat, re]) => re.test(low) && lists.out.indexOf(cat) > -1); name = cats.length ? cats[0][0] : (lists.out.find((c) => low.indexOf(c.toLowerCase()) > -1) || ''); }
+      if (!name) throw new Error('Budget for which category? Say e.g. “food budget 15 hazar”.');
+      const plan = await api('plan');
+      const ex = (plan.budgets || []).find((b) => b.name === name);
+      return vcAction(ex ? 'Change budget' : 'New budget', [['Category', name], ['Monthly limit', pkr(am.amount)], ['Now', ex ? pkr(ex.limit) : '–']],
+        async () => { await api('budgetSave', { row: ex ? ex.row : '', name: name, limit: am.amount }); return 'Budget saved'; }, { go: 'Save budget' });
+    }
+    // 10. recurring
+    if (/\b(har mahine|every month|monthly|recurring|har month)\b/.test(low) && am.amount && !isQuestion) {
+      const p = voiceParse(text, voiceLists());
+      const dm = low.match(/(\d{1,2})\s*(?:st|nd|rd|th)?\s*(?:tareekh|tarikh|date|ko)\b/);
+      const day = dm ? Math.min(28, Math.max(1, Number(dm[1]))) : 1;
+      const name = (p.note || p.category).replace(/\b(har mahine|every month|monthly|recurring|tareekh|tarikh|date)\b/gi, '').replace(/\s+/g, ' ').trim() || p.category;
+      return vcAction('Recurring ' + (p.type === 'In' ? 'income' : 'expense'), [['Category', p.category], ['Amount', p.currency === 'USD' ? '$' + am.amount : pkr(am.amount)], ['Every month on', 'day ' + day], [p.type === 'In' ? 'Client' : 'Office or personal', p.type === 'In' ? p.client || '–' : p.scope]],
+        async (val) => { await api('recurringSave', { name: val || name, type: p.type, category: p.category, scope: p.scope, currency: p.currency, amount: am.amount, day: day, active: true }); return 'Recurring saved'; }, { field: { label: 'Name', value: name.charAt(0).toUpperCase() + name.slice(1) }, go: 'Save' });
+    }
+    // 11. questions
+    if (isQuestion) return vcQuestion(low, person, names);
+    // 12. money in / out
+    let p = voiceParse(text, voiceLists());
+    if (!p.amount) for (const a of alts || []) { const q = voiceParse(a, voiceLists()); if (q.amount) { p = q; break; } }
+    if (!p.amount && !(VOICE_IN.test(low) || VOICE_OUT.test(low) || VOICE_CATS.some(([c, re]) => re.test(low)) || p.client)) return vcHelp(text);
+    return voiceConfirm(p);
+  } catch (ex) {
+    vcAnswer('Couldn’t do that', [{ html: '<span class="sub">You said: “' + esc(text) + '”</span>' }, { html: esc(ex instanceof OfflineError ? 'You’re offline. Connect and try again.' : ex.message) }], ex.message);
+  }
+}
+async function vcRevision(text, low) {
+  const d = await api('tasks');
+  const open = (d.tasks || []).filter((t) => t.status !== 'Approved');
+  const rm = low.match(/\bround\s*(\d+|one|two|three|four|five|ek|do|teen|char|chaar|panch)\b/) || low.match(/\b(\d+|first|second|third|pehla|pehli|dusra|doosra|dusri|teesra|teesri)\s*(?:st|nd|rd|th)?\s*(?:round|revision)\b/);
+  const round = rm ? (Number(rm[1]) || VC_WORDNUM[rm[1]] || 0) : 0;
+  const words = low.replace(/\b(revision|revisions|round|bhejo|bhej do|send|do|de|ki|ka|ke|ko|par|pe|karo|kar do|lagao|\d+(st|nd|rd|th)?|one|two|three|first|second|third|pehla|dusra|teesra)\b/g, ' ').split(/[^a-z0-9]+/).filter((w) => w.length >= 2);
+  const score = (t) => { const tl = (t.title || '').toLowerCase(); return words.reduce((s, w) => s + (tl.indexOf(w) > -1 ? (w.length > 3 ? 2 : 1) : 0), 0); };
+  const ranked = open.map((t) => ({ t: t, s: score(t) })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
+  const doIt = (t) => vcAction('Send revision', [['Task', t.title], ['Editor', t.who || '–'], ['Round', round ? 'Round ' + round : 'next round'], ['Editor gets', 'a popup on their PC']],
+    async () => { const j = await api('taskRevision', { id: t.id, round: round || '' }); return 'Revision round ' + j.round + ' sent'; }, { go: 'Send revision' });
+  if (ranked.length && (ranked.length === 1 || ranked[0].s > ranked[1].s)) return doIt(ranked[0].t);
+  const pick = (ranked.length ? ranked.map((x) => x.t) : open).slice(0, 6);
+  if (!pick.length) throw new Error('No open tasks found in Notion.');
+  const sh = openSheet('Which task?', '<p class="sub" style="margin:0">You said: “' + esc(text) + '”</p><div class="card tight" style="box-shadow:none">' + pick.map((t, i) => '<button type="button" class="list-row" data-i="' + i + '"><div class="grow"><div class="strong ellipsis">' + esc(t.title) + '</div><div class="sub ellipsis">' + esc([t.who, t.client, t.status].filter(Boolean).join(' · ')) + '</div></div></button>').join('') + '</div>');
+  sh.querySelectorAll('[data-i]').forEach((b) => { b.onclick = () => { closeSheet(true); doIt(pick[Number(b.dataset.i)]); }; });
+}
+async function vcAskBoard() {
+  const b = await api('board');
+  const top = (b.rows || []).slice(0, 3);
+  if (!top.length) return vcAnswer('Leaderboard', [{ html: 'No points yet this month.' }], 'No points yet this month.');
+  const medal = ['🥇', '🥈', '🥉'];
+  vcAnswer(b.label + ' leaderboard', top.map((r, i) => ({ html: medal[i] + ' <b>' + esc(r.name) + '</b> · ' + r.pts + ' pts' })), top.map((r, i) => (i + 1) + '. ' + r.name + ', ' + r.pts + ' points').join('. '));
+}
+async function vcQuestion(low, person, names) {
+  const lists = voiceLists();
+  const client = (lists.clients || []).find((c) => low.replace(/[^a-z0-9]/g, '').indexOf(c.toLowerCase().replace(/[^a-z0-9]/g, '')) > -1 || (c.split(/\s+/)[0].length >= 4 && new RegExp('\\b' + c.toLowerCase().split(/\s+/)[0]).test(low)));
+  if (/\b(leaderboard|rank|ranking|top|first|winner|jeet|aage)\b/.test(low)) return vcAskBoard();
+  if (client && /\b(diya|diye|di|paid|payment|aaye|aaya|mila|mile|income|kitna|kitne)\b/.test(low)) {
+    const d = await api('clients');
+    const c = (d.clients || []).find((x) => x.name === client);
+    const txt = c ? client + ' this month: in ' + pkr(c.income) + ', profit ' + pkr(c.profit) : 'No payments from ' + client + ' this month.';
+    return vcAnswer(client, [{ html: c ? '<span class="t-ok">' + pkr(c.income) + '</span>' : esc(txt), big: !!c }, { html: c ? 'In this month · profit ' + pkr(c.profit) + ' (' + c.margin + '%)' : '' }], txt);
+  }
+  if (/\b(late|der|lait)\b/.test(low)) {
+    const d = await api('home');
+    const late = (d.today.rows || []).filter((r) => r.kind === 'late' || r.wasLate);
+    const txt = late.length ? 'Late today: ' + late.map((r) => r.name + ' (' + r.status.replace(/^Late\s*/, '') + ')').join(', ') : 'No one was late today.';
+    return vcAnswer('Late today', [{ html: esc(txt) }], txt);
+  }
+  if (/\b(nahi aaya|nahi aaye|nahin aaya|not in|absent|ghair hazir|nahi aya|kaun nahi|missing)\b/.test(low)) {
+    const d = await api('home');
+    const miss = (d.today.rows || []).filter((r) => r.kind === 'wait' || r.kind === 'absent');
+    const txt = !d.today.workday ? 'Today is a day off.' : miss.length ? 'Not in yet: ' + miss.map((r) => r.name).join(', ') : 'Everyone is in.';
+    return vcAnswer('Who’s not in', [{ html: esc(txt) }], txt);
+  }
+  if (/\b(overdue|due|deadline|deadlines|pending task|tasks?)\b/.test(low)) {
+    const d = await api('tasks');
+    const od = (d.tasks || []).filter((t) => t.overdue);
+    const txt = od.length ? od.length + ' overdue: ' + od.slice(0, 5).map((t) => t.title + (t.who ? ' (' + t.who + ')' : '')).join(', ') : 'No overdue tasks.';
+    return vcAnswer('Overdue tasks', [{ html: esc(txt) }], txt);
+  }
+  if (/\b(leaves?|chutti|chhutti|request)\b/.test(low)) {
+    const d = await api('leaves');
+    const pn = d.pending || [];
+    const txt = pn.length ? pn.length + ' waiting: ' + pn.map((r) => r.name + ' ' + dayLabel(r.from)).join(', ') : 'No leave requests waiting.';
+    return vcAnswer('Leave requests', [{ html: esc(txt) }], txt);
+  }
+  if (person && /\b(attendance|hazri|haaziri|lates?|absent|chutti|kitni|kitne|present)\b/.test(low)) {
+    const d = await api('attendance', { month: vcMonth(), name: person });
+    const t = d.totals;
+    const txt = person + ' this month: ' + (t.ok + t.late) + ' present, ' + t.late + ' late, ' + t.absent + ' absent, ' + t.leave + ' leave, ' + t.hours + ' hours.';
+    return vcAnswer(person, [{ html: esc(txt) }], txt);
+  }
+  if (/\b(profit|munafa|kamai|kamaai|income|kharcha|kharche|expense|expenses|spend|spent|paise|money|in|out)\b/.test(low)) {
+    const d = await api('money', { month: vcMonth() });
+    const txt = 'This month: profit ' + pkr(d.profit) + '. In ' + pkr(d.in) + ', out ' + pkr(d.out) + '.';
+    return vcAnswer('This month', [{ html: '<span class="' + (d.profit < 0 ? 't-bad' : 't-ok') + '">' + pkr(d.profit) + '</span>', big: true }, { html: 'Profit · In ' + pkr(d.in) + ' · Out ' + pkr(d.out) }], txt);
+  }
+  return vcHelp(low.trim());
 }
 
 /* ---------- LOCK and LOGIN screens ---------- */
