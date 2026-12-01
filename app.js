@@ -1,7 +1,7 @@
 'use strict';
 /* Reelox Admin app. Talks to the Apps Script server (actions starting with "admin."). */
 const API = 'https://script.google.com/macros/s/AKfycbyiY_4JR7Sls5neh_aR6px7hG9W-yG9YKbwjm31AhoeMcuIiqPxOzWF9WRaGavWC6Vn/exec';
-const VERSION = '1.1.5';
+const VERSION = '1.2.0';
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 
 /* ---------- tiny helpers ---------- */
@@ -714,6 +714,188 @@ async function enablePush() {
   store.set('pushOn', true);
 }
 
+/* ---------- VOICE ENTRY (free: the browser's own speech recognition + rules, no AI) ---------- */
+const VOICE_NUM = { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fifteen: 15, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100,
+  ek: 1, do: 2, teen: 3, tin: 3, char: 4, chaar: 4, panch: 5, paanch: 5, chhe: 6, che: 6, chay: 6, saat: 7, sat: 7, aath: 8, ath: 8, nau: 9, no: 9, das: 10, dus: 10, gyarah: 11, barah: 12, pandrah: 15, bees: 20, bis: 20, pachees: 25, pacchis: 25, tees: 30, tis: 30, chalees: 40, chalis: 40, pachas: 50, pachaas: 50, saath: 60, sattar: 70, assi: 80, nabbe: 90, sau: 100, dedh: 1.5, derh: 1.5, dhai: 2.5, dhaai: 2.5, adha: 0.5, aadha: 0.5, sava: 1.25, sawa: 1.25 };
+const VOICE_MULT = { k: 1e3, thousand: 1e3, hazar: 1e3, hazaar: 1e3, hajar: 1e3, hzar: 1e3, lakh: 1e5, lac: 1e5, lakhs: 1e5, laakh: 1e5, lacs: 1e5, million: 1e6, crore: 1e7, karor: 1e7, hundred: 100, sau: 100 };
+const VOICE_CATS = [
+  ['Equipment', /\b(ssd|hdd|hard ?drive|hard ?disk|laptop|mouse|keyboard|monitor|ram|mic|microphone|camera|lens|headphones?|headset|gpu|graphics? card|charger|cable|usb|pc|computer|tripod|light|equipment|ups|battery)\b/],
+  ['Internet and phone', /\b(internet|wifi|wi-fi|net ka|net bill|broadband|ptcl|nayatel|storm ?fiber|package|phone bill|mobile bill|sim|data)\b/],
+  ['Food and tea', /\b(chai|tea|lunch|dinner|khana|khaana|food|biryani|snacks?|pizza|burger|nashta|breakfast|coffee|pani|water|doodh|milk)\b/],
+  ['Transport', /\b(petrol|fuel|uber|careem|indrive|in drive|rickshaw|bykea|transport|fare|taxi|parking)\b/],
+  ['Rent', /\b(rent|kiraya|kiraaya|kiraye)\b/],
+  ['Electricity and gas', /\b(bijli|electricity|light bill|gas|k-?electric|ke bill|wapda|sui gas)\b/],
+  ['Salaries', /\b(salary|salaries|tankhwa|tankhwah|tankha|payroll)\b/],
+  ['Software and subscriptions', /\b(adobe|envato|subscriptions?|software|canva|chatgpt|claude|capcut|premiere|after effects|licen[cs]e|plugins?|domain|hosting|workspace|google one|frame\.?io|notion|epidemic|artlist|storyblocks|motion array)\b/],
+  ['Marketing', /\b(ads?|ad spend|facebook ads|meta ads|boost|marketing|promotion|sponsor)\b/],
+  ['Shopping', /\b(shopping|kapray|kapre|kapde|clothes|shoes|joote)\b/],
+  ['Family', /\b(family|ammi|abbu|ammy|abu ji|wife|biwi|bachon|bachay|kids|school fees?|fees)\b/]
+];
+const VOICE_IN = /\b(aaye|aaya|aye|aya|aai|aayi|ai|aa gaye|aa gaya|mil gaye|mile|mila|mili|received|receive|recieved|got|income|credit(ed)?|bheje|bhejay|bheja|transfer(red)? kiye|payment aayi|payment aai|payment received|coming|came|incoming|de diye client)\b/;
+const VOICE_OUT = /\b(kharid[ae]?|khareed[ae]?|kharida|bought|buy|purchased?|expense|kharcha|kharch|bill|diya|diye|di|de diya|de diye|paid|pay kiya|pay kiye|spent|spend|lagaye|lagay|laga|lage|order kiya|mangwaya|liya|liye|li)\b/;
+const VOICE_PERSONAL = /\b(personal|ghar|ghar ka|ghar ke|ghar ki|family|apne liye|mera|meri|ammi|abbu|wife|biwi|bachon)\b/;
+function voiceAmount(text) {
+  let t = ' ' + text.toLowerCase().replace(/(\d),(?=\d)/g, '$1').replace(/₨|rs\.?|rupees?|rupay[ea]?|rupaye|pkr|peak|pak rupees/g, ' ') + ' ';
+  let rate = null;
+  t = t.replace(/(?:rate|@|at the rate of|ke rate|rate pe|rate par)\s*(?:of\s*)?(\d+(?:\.\d+)?)/g, (m, r) => { rate = parseFloat(r); return ' '; });
+  const words = t.replace(/\$/g, ' $ ').replace(/(\d)(k|lakh|lac)\b/g, '$1 $2').split(/[^a-z0-9.$]+/).filter(Boolean);
+  const found = [];
+  for (let i = 0; i < words.length; i++) {
+    let v = null;
+    if (/^\d+(\.\d+)?$/.test(words[i])) v = parseFloat(words[i]);
+    else if (VOICE_NUM[words[i]] !== undefined && (VOICE_MULT[words[i + 1]] || VOICE_NUM[words[i + 1]] !== undefined)) v = VOICE_NUM[words[i]];
+    if (v === null) continue;
+    let j = i + 1;
+    while (j < words.length && VOICE_NUM[words[j]] !== undefined && !VOICE_MULT[words[j]] && /^\D/.test(words[j]) && v < 10) { v = v * 10 + VOICE_NUM[words[j]]; j++; }
+    let mult = 1;
+    while (j < words.length && VOICE_MULT[words[j]]) { mult *= VOICE_MULT[words[j]]; j++; }
+    const plain = v * mult;
+    if (/^\d/.test(words[i]) && /(tb|gb|mb|inch|ghz)$/.test(words[j] || '')) { i = j - 1; continue; }
+    found.push({ value: plain, strong: mult > 1 || plain >= 100 });
+    i = j - 1;
+  }
+  if (!found.length) return { amount: null, rate: rate };
+  const strong = found.filter((f) => f.strong);
+  const pick = (strong.length ? strong : found).reduce((a, b) => (b.value > a.value ? b : a));
+  return { amount: Math.round(pick.value * 100) / 100, rate: rate };
+}
+function voiceParse(text, lists) {
+  const low = ' ' + text.toLowerCase() + ' ';
+  const compact = low.replace(/[^a-z0-9]/g, '');
+  const am = voiceAmount(text);
+  const currency = /\$|dollars?|usd|dalar|dollar/.test(low) ? 'USD' : 'PKR';
+  let client = '';
+  (lists.clients || []).forEach((c) => {
+    const cc = c.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const first = c.toLowerCase().split(/\s+/)[0].replace(/[^a-z0-9]/g, '');
+    if (!client && (compact.indexOf(cc) > -1 || (first.length >= 4 && new RegExp('\\b' + first).test(low)))) client = c;
+  });
+  const saysIn = VOICE_IN.test(low), saysOut = VOICE_OUT.test(low);
+  let type = 'Out';
+  if (saysIn && !saysOut) type = 'In';
+  else if (saysIn && saysOut) type = client ? 'In' : 'Out';
+  else if (!saysIn && !saysOut && client) type = 'In';
+  let category = '';
+  if (type === 'In') {
+    category = (client || /payment|client|project|retainer|invoice/.test(low)) && lists.in.indexOf('Client payment') > -1 ? 'Client payment' : (lists.in.indexOf('Other income') > -1 ? 'Other income' : lists.in[0]);
+  } else {
+    for (const [cat, re] of VOICE_CATS) { if (re.test(low) && lists.out.indexOf(cat) > -1) { category = cat; break; } }
+    if (!category) category = lists.out.indexOf('Other') > -1 ? 'Other' : '';
+  }
+  const scope = type === 'Out' && (VOICE_PERSONAL.test(low) || category === 'Family' || category === 'Shopping') ? 'Personal' : 'Office';
+  const numWords = Object.keys(VOICE_NUM).filter((w) => w.length > 2).join('|');
+  let note = text.replace(/(\d),(?=\d)/g, '$1')
+    .replace(new RegExp('\\b(' + numWords + ')\\s+(k|thousand|hazar|hazaar|hajar|lakh|lac|lakhs|million|crore|sau|hundred)\\b', 'gi'), ' ')
+    .replace(/\$?\s?\d+(\.\d+)?(?!\s*(tb|gb|mb|inch|ghz)\b)\s*(k|thousand|hazar|hazaar|hajar|lakh|lac|lakhs|million|crore)?\b/gi, ' ')
+    .replace(/\b(thousand|hazar|hazaar|hajar|lakh|lac|lakhs)\b/gi, ' ')
+    .replace(/\b(rs|rupees?|rupay[ea]?|rupaye|pkr|peak|dollars?|usd|rate|ka|ki|ke|ko|hai|hain|tha|the|thi|wala|wali|and|the|of|is|was|i|my|main|maine|mene|ne|ap|aap|aaj)\b/gi, ' ')
+    .replace(/\s+/g, ' ').trim();
+  note = note ? note.charAt(0).toUpperCase() + note.slice(1) : '';
+  if (note.length > 90) note = note.slice(0, 88) + '…';
+  return { type: type, amount: am.amount, currency: currency, rate: am.rate, category: category, scope: scope, client: type === 'In' ? client : '', note: note, heard: text };
+}
+function voiceLists() {
+  return store.get('lists', { out: ['Rent', 'Salaries', 'Internet and phone', 'Food and tea', 'Equipment', 'Transport', 'Other'], in: ['Client payment', 'Other income'], clients: [] });
+}
+function ensureMic() {
+  if ($('#micFab')) return;
+  const b = document.createElement('button');
+  b.id = 'micFab'; b.type = 'button'; b.className = 'fab'; b.setAttribute('aria-label', 'Add money by voice. Hold and speak, or tap.');
+  b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
+  ($('#app') || document.body).appendChild(b);
+  let downAt = 0, holding = false;
+  b.addEventListener('pointerdown', (e) => { e.preventDefault(); downAt = Date.now(); holding = true; voiceStart(); });
+  const up = () => { if (!holding) return; holding = false; if (Date.now() - downAt > 450) voiceStop(); };
+  b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up); b.addEventListener('pointerleave', up);
+  b.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+let VOICE = null;
+function voiceStart() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { voiceTypeSheet(''); return; }
+  if (VOICE) return;
+  const rec = new SR();
+  rec.lang = store.get('voiceLang', 'en-IN');
+  rec.interimResults = true; rec.continuous = true; rec.maxAlternatives = 3;
+  VOICE = { rec: rec, text: '', alts: [], done: false };
+  const sh = openSheet('Listening...', '<div class="stack" style="align-items:center;text-align:center;gap:16px"><div class="mic-pulse" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div>' +
+    '<p class="sub" id="vHint" style="margin:0">Say it like: “40 hazar MovesMethod se aaye” or “SSD kharida 10,000”</p><p id="vText" class="h" style="min-height:48px;margin:0" aria-live="polite"></p>' +
+    '<div class="row" style="width:100%"><button type="button" class="btn sec grow" id="vCancel">Cancel</button><button type="button" class="btn pri grow" id="vDone">Done</button></div></div>');
+  $('#vCancel', sh).onclick = () => { if (VOICE) { VOICE.done = true; try { VOICE.rec.abort(); } catch (e) {} VOICE = null; } closeSheet(); };
+  $('#vDone', sh).onclick = () => voiceStop();
+  rec.onresult = (e) => {
+    let finalT = '', interim = '';
+    const alts = [];
+    for (let i = 0; i < e.results.length; i++) {
+      const r = e.results[i];
+      if (r.isFinal) { finalT += r[0].transcript + ' '; for (let a = 1; a < r.length; a++) alts.push(r[a].transcript); } else interim += r[0].transcript;
+    }
+    if (VOICE) { VOICE.text = (finalT + interim).trim(); VOICE.alts = alts; }
+    const el = $('#vText'); if (el) el.textContent = (finalT + interim).trim();
+  };
+  rec.onerror = (e) => {
+    if (!VOICE || VOICE.done) return;
+    VOICE.done = true; VOICE = null; closeSheet(true);
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') voiceTypeSheet('', 'Microphone is blocked. Allow it in your phone settings, or type here (you can use the keyboard mic).');
+    else if (e.error === 'no-speech') toast('I didn’t hear anything. Try again.');
+    else voiceTypeSheet('', 'Voice didn’t work here. Type it instead (the keyboard mic works too).');
+  };
+  rec.onend = () => { if (VOICE && !VOICE.done) voiceFinish(); };
+  try { rec.start(); } catch (e) { VOICE = null; closeSheet(true); voiceTypeSheet(''); }
+}
+function voiceStop() { if (!VOICE || VOICE.done) return; try { VOICE.rec.stop(); } catch (e) { voiceFinish(); } }
+function voiceFinish() {
+  if (!VOICE) return;
+  const text = VOICE.text, alts = VOICE.alts || [];
+  VOICE.done = true; VOICE = null;
+  closeSheet(true);
+  if (!text) { toast('I didn’t hear anything. Try again.'); return; }
+  let p = voiceParse(text, voiceLists());
+  if (!p.amount) for (const a of alts) { const q = voiceParse(a, voiceLists()); if (q.amount) { p = q; break; } }
+  voiceConfirm(p);
+}
+function voiceTypeSheet(text, msg) {
+  const sh = openSheet('Add by voice or text', '<p class="sub" style="margin:0">' + esc(msg || 'Type it, or tap the mic on your keyboard and speak.') + '</p><textarea class="input" id="vType" rows="3" placeholder="e.g. 40 hazar MovesMethod se aaye">' + esc(text || '') + '</textarea><button type="button" class="btn pri block" id="vGo">Fill it in</button>');
+  setTimeout(() => $('#vType') && $('#vType').focus(), 50);
+  $('#vGo', sh).onclick = () => { const t = $('#vType', sh).value.trim(); if (!t) return; closeSheet(true); voiceConfirm(voiceParse(t, voiceLists())); };
+}
+async function voiceConfirm(p) {
+  if (p.currency === 'USD' && !p.rate) { try { const r = store.get('rate'); if (r && Date.now() - r.t < 6 * 3600 * 1000) p.rate = r.rate; else { const j = await api('rate'); p.rate = j.rate; store.set('rate', { rate: j.rate, t: Date.now() }); } } catch (e) { p.rate = 280; } }
+  const ok = p.amount > 0 && p.category;
+  const amt = p.currency === 'USD' ? '$' + Number(p.amount || 0).toLocaleString('en-US') + ' <span class="sub">≈ ' + pkr((p.amount || 0) * p.rate) + '</span>' : pkr(p.amount || 0);
+  const rows = [['Type', p.type === 'In' ? 'Money in' : 'Money out'], ['Category', p.category], [p.type === 'In' ? 'Client' : 'Office or personal', p.type === 'In' ? (p.client || '–') : p.scope], ['Note', p.note || '–']];
+  const sh = openSheet(p.type === 'In' ? 'Income' : 'Expense',
+    '<div><div class="big ' + (p.type === 'In' ? 't-ok' : '') + '">' + (p.amount ? amt : '<span class="t-bad" style="font-size:20px">No amount heard</span>') + '</div><div class="sub">You said: “' + esc(p.heard) + '”</div></div>' +
+    '<div class="card tight" style="box-shadow:none">' + rows.map((r) => '<div class="list-row"><span class="grow sub">' + r[0] + '</span><span class="strong">' + esc(r[1]) + '</span></div>').join('') + '</div>' +
+    (ok ? '<div><div class="barbox"><div class="bar" id="vBar" style="width:0%;transition:width 3s linear"></div></div><p class="sub" id="vCount" style="margin:8px 0 0">Saving in 3 seconds…</p></div>' : '<p class="err" style="margin:0">' + (p.amount ? 'Pick a category.' : 'Say the amount again, or edit.') + '</p>') +
+    '<div class="row"><button type="button" class="btn sec grow" id="vEdit">Edit</button><button type="button" class="btn sec grow" id="vNo">Cancel</button>' + (ok ? '<button type="button" class="btn pri grow" id="vSave">Save now</button>' : '<button type="button" class="btn pri grow" id="vAgain">Try again</button>') + '</div>');
+  let timer = null;
+  const stop = () => { clearTimeout(timer); timer = null; };
+  const save = async () => {
+    stop();
+    const btn = $('#vSave', sh); if (btn) busy(btn, true);
+    try {
+      const j = await api('moneyAdd', { type: p.type, amount: p.amount, currency: p.currency, rate: p.rate, category: p.category, scope: p.scope, client: p.client, note: p.note, date: todayYmd(), receipt: null, from: 'Voice' });
+      closeSheet();
+      Object.keys(localStorage).filter((k) => k.indexOf('rx.cache.money') === 0 || k === 'rx.cache.home').forEach((k) => localStorage.removeItem(k));
+      const msg = (p.type === 'In' ? 'Income saved · ' : 'Expense saved · ') + (p.currency === 'USD' ? '$' + p.amount : pkr(p.amount));
+      if (j && j.row) toast(msg, 'Undo', async () => { try { await api('moneyDelete', { row: j.row }); toast('Removed'); Object.keys(localStorage).filter((k) => k.indexOf('rx.cache.money') === 0 || k === 'rx.cache.home').forEach((k) => localStorage.removeItem(k)); route(); } catch (ex) { toast(ex.message); } });
+      else toast(msg);
+      route();
+    } catch (ex) { if (btn) busy(btn, false); const c = $('#vCount', sh); if (c) { c.className = 'err'; c.textContent = ex instanceof OfflineError ? 'You’re offline. Connect and tap Save now.' : ex.message; } }
+  };
+  $('#vNo', sh).onclick = () => { stop(); closeSheet(); };
+  $('#vEdit', sh).onclick = () => { stop(); closeSheet(true); addMoneySheet(p.type, { amount: p.amount || '', currency: p.currency, rate: p.rate, category: p.category, scope: p.scope, client: p.client, note: p.note }); };
+  if ($('#vAgain', sh)) $('#vAgain', sh).onclick = () => { closeSheet(true); voiceStart(); };
+  if (ok) {
+    $('#vSave', sh).onclick = save;
+    requestAnimationFrame(() => { const b = $('#vBar', sh); if (b) b.style.width = '100%'; });
+    timer = setTimeout(() => { if ($('#vSave')) save(); }, 3000);
+    const obs = new MutationObserver(() => { if (!document.body.contains(sh)) { stop(); obs.disconnect(); } });
+    obs.observe(document.body, { childList: true, subtree: true });
+  }
+}
+
 /* ---------- LOCK and LOGIN screens ---------- */
 let locked = false, hiddenAt = 0;
 function showLock() {
@@ -766,6 +948,7 @@ function showLogin() {
 function startApp() {
   $('#app').innerHTML = '<div class="shell"><nav class="side" aria-label="Sections"><div class="brand">Reelox Admin</div>' + SIDE.map(([k, l, href]) => '<a href="' + href + '" data-k="' + k + '">' + ic(k) + l + '</a>').join('') + '</nav>' +
     '<main id="view" tabindex="-1"></main></div><nav class="tabbar" aria-label="Sections">' + TABS.map(([k, l, href]) => '<a href="' + href + '" data-k="' + k + '"><span class="ind">' + ic(k) + '</span>' + l + '</a>').join('') + '</nav>';
+  ensureMic();
   if (!location.hash) location.hash = '#/home'; else route();
 }
 
