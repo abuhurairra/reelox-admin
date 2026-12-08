@@ -940,6 +940,17 @@ async function vcGet(key, action, params, ttl) {
 }
 function vcForget() { Object.keys(localStorage).filter((k) => k.indexOf('rx.vc.') === 0 || k.indexOf('rx.cache.') === 0).forEach((k) => localStorage.removeItem(k)); }
 async function vcTeam() { try { const d = await vcGet('team', 'team', {}, 600000); return (d.team || []).filter((p) => p.active !== false).map((p) => p.name); } catch (e) { return []; } }
+function vcFindPeople(low, names) {
+  const skip = ['abu', 'muhammad', 'raja'];
+  const partsOf = (n) => n.toLowerCase().split(/\s+/).filter((p) => p.length >= 3 && skip.indexOf(p) < 0);
+  const count = {};
+  names.forEach((n) => partsOf(n).forEach((p) => { count[p] = (count[p] || 0) + 1; }));
+  const fixed = low.replace(/\bsall?e?ry\b/g, 'salary');
+  return names.filter((n) => {
+    if (fixed.indexOf(n.toLowerCase()) > -1) return true;
+    return partsOf(n).filter((p) => count[p] === 1).some((p) => new RegExp('\\b' + p.slice(0, Math.max(4, p.length - 1))).test(fixed));
+  });
+}
 function vcFindPerson(low, names) {
   let best = '';
   names.forEach((n) => {
@@ -1067,7 +1078,19 @@ async function voiceRoute(text, alts) {
         async () => { await api('advanceAdd', { name: person, amount: amount, cut: cut || amount, note: 'Added by voice' }); return 'Advance saved for ' + person; }, { go: 'Save advance' });
     }
     // 7. salary paid
-    if (/\b(salary|salaries|tankhwa|tankha|tankhwah)\b/.test(low) && /\b(paid|pay|de di|dedi|de do|di|diya|clear|mark|bhej)\b/.test(low) && person && !am.amount && !isQuestion) {
+    const salHit = /\b(salary|salaries|sallery|sallary|salry|tankhwa|tankha|tankhwah)\b/.test(low) && /\b(paid|pay|de di|dedi|de do|di|diya|clear|mark|bhej)\b/.test(low) && !isQuestion;
+    const payPeople = salHit ? vcFindPeople(low, names) : [];
+    if (salHit && payPeople.length > 1) {
+      const month = vcPayMonth(low);
+      return vcAction('Mark salaries paid', [['Editors', payPeople.join(', ')], ['Month', vcMonthLabel(month)], ['Amount', 'From Payroll (after cuts)'], ['Also adds', 'each payment to Money']],
+        async () => {
+          const done = [], fail = [];
+          for (const p of payPeople) { try { await api('payrollPay', { month: month, name: p }); done.push(p); } catch (e) { fail.push(p + ': ' + e.message); } }
+          if (fail.length && !done.length) throw new Error(fail.join(' · '));
+          return (done.length ? done.join(', ') + ' marked paid' : '') + (fail.length ? ' · Not done: ' + fail.join(' · ') : '');
+        }, { go: 'Mark all paid' });
+    }
+    if (salHit && person && !am.amount) {
       const month = vcPayMonth(low);
       return vcAction('Mark salary paid', [['Editor', person], ['Month', vcMonthLabel(month)], ['Also adds', 'the payment to Money']],
         async () => { await api('payrollPay', { month: month, name: person }); return person + ' marked paid'; }, { go: 'Mark paid' });
