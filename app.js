@@ -69,7 +69,7 @@ async function api(action, data) {
     if (j.auth) { store.del('token'); setTimeout(showLogin, 0); }
     throw new Error(j.error || 'Something went wrong.');
   }
-  if (/Add|Save|Delete|Undo|Pay|Decide|Create|Revision|announce|resetPin/.test(action)) { try { Object.keys(localStorage).filter((k) => k.indexOf('rx.vc.') === 0).forEach((k) => localStorage.removeItem(k)); } catch (e) { /* ignore */ } }
+  if (/Add|Save|Delete|Undo|Pay|Decide|Create|Revision|announce|resetPin|setPin/.test(action)) { try { Object.keys(localStorage).filter((k) => k.indexOf('rx.vc.') === 0).forEach((k) => localStorage.removeItem(k)); } catch (e) { /* ignore */ } }
   return j;
 }
 
@@ -472,7 +472,7 @@ function vEditor(name) {
       '<button type="button" class="list-row" data-act="editPerson" data-name="' + esc(d.name) + '"><span class="grow">Salary</span><span class="strong num">' + (d.salary ? pkr(d.salary) : 'Intern') + '</span></button>' +
       '<button type="button" class="list-row" data-act="editPerson" data-name="' + esc(d.name) + '"><span class="grow">Shift</span><span class="strong">' + esc(d.shift) + '</span></button>' +
       '<button type="button" class="list-row" data-act="editPerson" data-name="' + esc(d.name) + '"><span class="grow">Notion email</span><span class="sub ellipsis" style="max-width:55%">' + esc(d.email || 'Not set') + '</span></button>' +
-      '<button type="button" class="list-row" data-act="resetPin" data-name="' + esc(d.name) + '"><span class="grow">PIN</span><span class="strong t-bad">' + (d.hasPin ? 'Reset' : 'Not set yet') + '</span></button></section>';
+      '<button type="button" class="list-row" data-act="resetPin" data-name="' + esc(d.name) + '"><span class="grow">PC login PIN</span><span class="strong t-bad">' + (d.hasPin ? 'Change or reset' : 'Not set yet') + '</span></button></section>';
     if (d.stats) h += '<p class="sub" style="margin:0">' + d.stats.lates + ' late this month · ' + d.stats.latesToNextCut + ' more until the next day cut</p>';
     return h;
   }, topBar(name, 'Team', '', '#/team'));
@@ -520,9 +520,9 @@ function vPayroll() {
     let h = '<section class="hero"><div style="font-size:12px;opacity:.85">Total to pay</div><div class="big">' + pkr(d.total.toPay) + '</div><div class="row wrap" style="gap:16px;font-size:12px;opacity:.85;margin-top:4px"><span>Salaries ' + pkr(d.total.salary) + '</span><span>Cuts ' + pkr(d.total.cuts) + '</span><span>' + d.total.paid + ' of ' + d.total.paid0 + ' paid</span></div></section>';
     if (!d.rows.length) return h + emptyBox('doc', 'No month tab yet', 'The month tab is created on the 1st.');
     d.rows.forEach((r) => {
-      const st = r.paid ? ['ok', 'Paid'] : r.salary ? ['late', 'Unpaid'] : ['grey', 'Intern'];
+      const st = r.paid ? ['ok', 'Paid'] : (r.salary || r.toPay > 0) ? ['late', 'Unpaid'] : ['grey', 'Intern'];
       h += '<section class="card"><div class="row"><span class="av">' + esc(r.initials) + '</span><div class="grow"><div class="strong">' + esc(r.name) + '</div><div class="sub">Salary ' + pkr(r.salary).replace('Rs ', '') + ' · Cuts ' + pkr(r.deduction).replace('Rs ', '') + (r.advanceCut ? ' · Advance ' + pkr(r.advanceCut).replace('Rs ', '') : '') + '</div></div><div style="text-align:right"><div class="strong num">' + pkr(r.toPay) + '</div><span class="pill ' + st[0] + '">' + st[1] + '</span></div></div>' +
-        (r.salary ? '<div class="row" style="margin-top:12px"><button type="button" class="btn sec grow" data-act="payslip" data-name="' + esc(r.name) + '">' + ic('share') + 'Share payslip</button>' + (r.paid ? '<button type="button" class="btn sec grow t-ok" disabled>Paid ' + esc(dayLabel(r.paid.on)) + '</button>' : '<button type="button" class="btn pri grow" data-act="markPaid" data-name="' + esc(r.name) + '" data-amount="' + r.toPay + '">Mark paid</button>') + '</div>' : '') + '</section>';
+        ((r.salary || r.toPay > 0 || r.paid) ? '<div class="row" style="margin-top:12px"><button type="button" class="btn sec grow" data-act="payslip" data-name="' + esc(r.name) + '">' + ic('share') + 'Share payslip</button>' + (r.paid ? '<button type="button" class="btn sec grow t-ok" disabled>Paid ' + esc(dayLabel(r.paid.on)) + '</button>' : '<button type="button" class="btn pri grow" data-act="markPaid" data-name="' + esc(r.name) + '" data-amount="' + r.toPay + '">Mark paid</button>') + '</div>' : '') + '</section>';
     });
     h += '<p class="sub" style="margin:0;text-align:center">Mark paid adds the payment to Money.</p>';
     return h;
@@ -1687,7 +1687,23 @@ const ACT = {
     personSheet(nm);
   },
   giveAdvance: (el) => advanceSheet(el.dataset.name),
-  resetPin: async (el) => { if (!(await confirmSheet('Reset PIN?', el.dataset.name + ' will create a new PIN the next time they check in.', 'Reset PIN', true))) return; try { await api('resetPin', { name: el.dataset.name }); toast('PIN reset'); store.del('cache.team'); route(); } catch (ex) { toast(ex.message); } },
+  resetPin: (el) => {
+    const nm = el.dataset.name;
+    const sh = openSheet('PC login PIN · ' + nm,
+      '<label class="field">New 4-digit PIN<input class="input" id="pinNew" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="e.g. 5823"></label>' +
+      '<p class="err" id="pinErr" role="alert"></p><button type="button" class="btn pri block" id="pinSet">Set this PIN</button>' +
+      '<button type="button" class="btn sec block" id="pinClear" style="margin-top:8px">Clear PIN (they make a new one at next check-in)</button>');
+    $('#pinSet', sh).onclick = async (e) => {
+      const pin = $('#pinNew', sh).value.trim();
+      if (!/^\d{4}$/.test(pin)) { $('#pinErr', sh).textContent = 'The PIN must be 4 digits.'; return; }
+      busy(e.currentTarget, true);
+      try { await api('setPin', { name: nm, pin: pin }); closeSheet(); toast('PIN set for ' + nm); store.del('cache.team'); store.del('cache.editor.' + nm); route(); } catch (ex) { busy(e.currentTarget, false); $('#pinErr', sh).textContent = ex.message; }
+    };
+    $('#pinClear', sh).onclick = async (e) => {
+      busy(e.currentTarget, true);
+      try { await api('resetPin', { name: nm }); closeSheet(); toast('PIN cleared'); store.del('cache.team'); store.del('cache.editor.' + nm); route(); } catch (ex) { busy(e.currentTarget, false); $('#pinErr', sh).textContent = ex.message; }
+    };
+  },
   payMonth: (el) => { pay.month = shiftMonth(pay.month, Number(el.dataset.k)); vPayroll(); },
   markPaid: async (el) => {
     if (!(await confirmSheet('Mark ' + el.dataset.name + ' as paid?', pkr(Number(el.dataset.amount)) + ' is added to Money as a salary payment.', 'Mark paid'))) return;
