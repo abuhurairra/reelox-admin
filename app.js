@@ -516,7 +516,7 @@ function advanceSheet(name) {
 }
 
 /* ---------- PAYROLL ---------- */
-const pay = { month: thisMonth() };
+const pay = { month: new Date().getDate() <= 10 ? shiftMonth(thisMonth(), -1) : thisMonth() };
 function vPayroll() {
   load('payroll.' + pay.month, 'payroll', { month: pay.month }, (d) => {
     let h = '<section class="hero"><div style="font-size:12px;opacity:.85">Total to pay</div><div class="big">' + pkr(d.total.toPay) + '</div><div class="row wrap" style="gap:16px;font-size:12px;opacity:.85;margin-top:4px"><span>Salaries ' + pkr(d.total.salary) + '</span><span>Cuts ' + pkr(d.total.cuts) + '</span><span>' + d.total.paid + ' of ' + d.total.paid0 + ' paid</span></div></section>';
@@ -948,6 +948,12 @@ function vcFindPerson(low, names) {
   });
   return best;
 }
+/* salary is paid by the 10th of the next month: until then, "salary" means last month */
+function vcPayMonth(low) {
+  const mm = low.match(VC_MONTH_RE);
+  if (mm || /\b(pichle|pichhle|last|previous|guzishta)\s+(mahine|mahina|month)\b/.test(low)) { const p = vcPeriod(low); return p.kind === 'month' ? p.month : vcMonth(); }
+  return new Date().getDate() <= 10 ? vcAddMonths(vcMonth(), -1) : vcMonth();
+}
 function vcMonth() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); }
 function vcSpeak(text) {
   if (store.get('voiceSpeak', true) === false || !window.speechSynthesis) return;
@@ -1062,8 +1068,8 @@ async function voiceRoute(text, alts) {
     }
     // 7. salary paid
     if (/\b(salary|salaries|tankhwa|tankha|tankhwah)\b/.test(low) && /\b(paid|pay|de di|dedi|de do|di|diya|clear|mark|bhej)\b/.test(low) && person && !am.amount && !isQuestion) {
-      const month = vcMonth();
-      return vcAction('Mark salary paid', [['Editor', person], ['Month', new Date().toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })], ['Also adds', 'the payment to Money']],
+      const month = vcPayMonth(low);
+      return vcAction('Mark salary paid', [['Editor', person], ['Month', vcMonthLabel(month)], ['Also adds', 'the payment to Money']],
         async () => { await api('payrollPay', { month: month, name: person }); return person + ' marked paid'; }, { go: 'Mark paid' });
     }
     // 8. invoice
@@ -1373,7 +1379,7 @@ async function vcQuestion(low, person, names) {
   }
   // salary
   if (/\b(salary|salaries|tankhwa|tankhwah|tankha|payroll|payslip)\b/.test(low)) {
-    const month = per.kind === 'month' ? per.month : vcMonth();
+    const month = vcPayMonth(low);
     const d = await vcGet('payroll.' + month, 'payroll', { month: month }, 60000);
     const rows = d.rows || [];
     if (person) {
