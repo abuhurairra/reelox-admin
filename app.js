@@ -451,7 +451,7 @@ async function shareText(title, text, url) {
 function vTeam() {
   load('team', 'team', {}, (d) => {
     TEAM = d.team;
-    let h = '<a class="card row between" href="#/payroll" style="color:inherit"><div class="row"><span class="ibox">' + ic('doc') + '</span><div><div class="strong">Payroll · ' + esc(monthLabel(thisMonth())) + '</div><div class="sub">Salaries, cuts, advances, payslips</div></div></div>' + ic('next') + '</a>';
+    let h = '<a class="card row between" href="#/payroll" style="color:inherit"><div class="row"><span class="ibox">' + ic('doc') + '</span><div><div class="strong">Payroll · ' + esc(monthLabel(new Date().getDate() <= 10 ? shiftMonth(thisMonth(), -1) : thisMonth())) + '</div><div class="sub">Salaries, cuts, advances, payslips</div></div></div>' + ic('next') + '</a>';
     h += '<section class="card tight">' + d.team.map((p) => '<a class="list-row" href="#/team/' + encodeURIComponent(p.name) + '" style="color:inherit"><span class="av">' + esc(p.initials) + '</span><div class="grow"><div class="strong ellipsis">' + esc(p.name) + '</div><div class="sub ellipsis">' + (p.salary ? pkr(p.salary) : 'Intern') + ' · ' + p.hours + ' h · ' + p.lates + ' late this month</div></div>' + (p.active ? (p.hasPin ? '' : '<span class="pill late">No PIN</span>') : '<span class="pill grey">Inactive</span>') + '</a>').join('') + '</section>';
     h += '<button type="button" class="btn sec block" data-act="addPerson">' + ic('plus') + 'Add a person</button>';
     return h;
@@ -1678,7 +1678,14 @@ const ACT = {
   remind: (el) => { const i = INVOICES.find((x) => x.row === Number(el.dataset.row)); if (!i) return; shareText('Payment reminder', 'Hi ' + i.client + ', a friendly reminder about ' + i.no + (i.desc ? ' (' + i.desc + ')' : '') + ' for ' + (i.currency === 'USD' ? usd(i.amount) : pkr(i.amount)) + (i.due ? ', due ' + dayLabel(i.due) : '') + '. Thank you! – Reelox Media'); },
   invoicePaid: (el) => { const i = INVOICES.find((x) => x.row === Number(el.dataset.row)); if (!i) return; addMoneySheet('In', { currency: i.currency, amount: i.amount, category: 'Client payment', client: i.client, note: i.no + (i.desc ? ' ' + i.desc : ''), invoiceRow: i.row }); },
   addPerson: () => personSheet(''),
-  editPerson: (el) => personSheet(el.dataset.name),
+  editPerson: async (el) => {
+    const nm = el.dataset.name;
+    if (!TEAM.find((t) => t.name === nm)) {
+      const c = store.get('cache.team'); if (c && c.d && c.d.team) TEAM = c.d.team;
+      if (!TEAM.find((t) => t.name === nm)) { try { const d = await api('team'); TEAM = d.team || []; store.set('cache.team', { d: d, t: Date.now() }); } catch (e) { toast(e.message); return; } }
+    }
+    personSheet(nm);
+  },
   giveAdvance: (el) => advanceSheet(el.dataset.name),
   resetPin: async (el) => { if (!(await confirmSheet('Reset PIN?', el.dataset.name + ' will create a new PIN the next time they check in.', 'Reset PIN', true))) return; try { await api('resetPin', { name: el.dataset.name }); toast('PIN reset'); store.del('cache.team'); route(); } catch (ex) { toast(ex.message); } },
   payMonth: (el) => { pay.month = shiftMonth(pay.month, Number(el.dataset.k)); vPayroll(); },
