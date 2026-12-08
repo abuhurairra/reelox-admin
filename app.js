@@ -1,7 +1,7 @@
 'use strict';
 /* Reelox Admin app. Talks to the Apps Script server (actions starting with "admin."). */
 const API = 'https://script.google.com/macros/s/AKfycbyiY_4JR7Sls5neh_aR6px7hG9W-yG9YKbwjm31AhoeMcuIiqPxOzWF9WRaGavWC6Vn/exec';
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const LOCK_AFTER_MS = 2 * 60 * 1000;
 
 /* ---------- tiny helpers ---------- */
@@ -69,6 +69,7 @@ async function api(action, data) {
     if (j.auth) { store.del('token'); setTimeout(showLogin, 0); }
     throw new Error(j.error || 'Something went wrong.');
   }
+  if (/Add|Save|Delete|Undo|Pay|Decide|Create|Revision|announce|resetPin/.test(action)) { try { Object.keys(localStorage).filter((k) => k.indexOf('rx.vc.') === 0).forEach((k) => localStorage.removeItem(k)); } catch (e) { /* ignore */ } }
   return j;
 }
 
@@ -109,7 +110,7 @@ function openSheet(title, inner, onMount) {
   s.addEventListener('click', (e) => { if (e.target === s || e.target.closest('[data-close]')) closeSheet(); });
   s.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
   if (onMount) onMount(s.querySelector('.sheet'));
-  const first = s.querySelector('input, textarea, select, button:not([data-close])');
+  const first = s.querySelector('input:not([data-nofocus]), textarea:not([data-nofocus]), select, button:not([data-close])');
   if (first) setTimeout(() => first.focus(), 30);
   return s.querySelector('.sheet');
 }
@@ -724,7 +725,7 @@ const VOICE_CATS = [
   ['Food and tea', /\b(chai|tea|lunch|dinner|khana|khaana|food|biryani|snacks?|pizza|burger|nashta|breakfast|coffee|pani|water|doodh|milk)\b/],
   ['Transport', /\b(petrol|fuel|uber|careem|indrive|in drive|rickshaw|bykea|transport|fare|taxi|parking)\b/],
   ['Rent', /\b(rent|kiraya|kiraaya|kiraye)\b/],
-  ['Electricity and gas', /\b(bijli|electricity|light bill|gas|k-?electric|ke bill|wapda|sui gas)\b/],
+  ['Electricity and gas', /\b(bijli|electricity|light bill|gas|k[- ]?electric|kelectric|ke bill|wapda|sui gas)\b/],
   ['Salaries', /\b(salary|salaries|tankhwa|tankhwah|tankha|payroll)\b/],
   ['Software and subscriptions', /\b(adobe|envato|subscriptions?|software|canva|chatgpt|claude|capcut|premiere|after effects|licen[cs]e|plugins?|domain|hosting|workspace|google one|frame\.?io|notion|epidemic|artlist|storyblocks|motion array)\b/],
   ['Marketing', /\b(ads?|ad spend|facebook ads|meta ads|boost|marketing|promotion|sponsor)\b/],
@@ -819,10 +820,13 @@ function voiceStart() {
   rec.interimResults = true; rec.continuous = true; rec.maxAlternatives = 3;
   VOICE = { rec: rec, text: '', alts: [], done: false };
   const sh = openSheet('Listening...', '<div class="stack" style="align-items:center;text-align:center;gap:16px"><div class="mic-pulse" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div>' +
-    '<p class="sub" id="vHint" style="margin:0">Money, questions, tasks, revisions, leaves… e.g. “40 hazar MovesMethod se aaye” or “Is mahine kitna profit hua?”</p><p id="vText" class="h" style="min-height:48px;margin:0" aria-live="polite"></p>' +
+    '<p class="sub" id="vHint" style="margin:0">Money, questions, tasks, revisions, leaves… e.g. “40 hazar MovesMethod se aaye” or “Is mahine kitna profit hua?”</p><textarea id="vText" data-nofocus class="input" rows="2" aria-label="What I heard. Tap to fix with the keyboard." placeholder="Listening… tap here to type instead" style="width:100%;font-size:16px"></textarea><p class="sub" id="vEditHint" style="margin:0">Heard it wrong? Tap the text and fix it.</p>' +
     '<div class="row" style="width:100%"><button type="button" class="btn sec grow" id="vCancel">Cancel</button><button type="button" class="btn pri grow" id="vDone">Done</button></div></div>');
   $('#vCancel', sh).onclick = () => { if (VOICE) { VOICE.done = true; try { VOICE.rec.abort(); } catch (e) {} VOICE = null; } closeSheet(); };
-  $('#vDone', sh).onclick = () => voiceStop();
+  $('#vDone', sh).onclick = () => { if (VOICE && VOICE.editing) { const t = $('#vText', sh).value.trim(); VOICE.done = true; VOICE = null; closeSheet(true); if (t) voiceRoute(t, []); else toast('Nothing to do.'); } else voiceStop(); };
+  const obsL = new MutationObserver(() => { if (!document.body.contains(sh)) { obsL.disconnect(); if (VOICE && VOICE.rec === rec && !VOICE.done) { VOICE.done = true; try { rec.abort(); } catch (e) { /* ignore */ } VOICE = null; } } });
+  obsL.observe(document.body, { childList: true, subtree: true });
+  $('#vText', sh).addEventListener('focus', () => { if (!VOICE || VOICE.editing) return; VOICE.editing = true; try { VOICE.rec.abort(); } catch (e) { /* ignore */ } const h = $('#vEditHint', sh); if (h) h.textContent = 'Fix the text, then tap Done.'; const t = sh.querySelector('.title'); if (t) t.textContent = 'Edit text'; });
   rec.onresult = (e) => {
     let finalT = '', interim = '';
     const alts = [];
@@ -830,17 +834,18 @@ function voiceStart() {
       const r = e.results[i];
       if (r.isFinal) { finalT += r[0].transcript + ' '; for (let a = 1; a < r.length; a++) alts.push(r[a].transcript); } else interim += r[0].transcript;
     }
-    if (VOICE) { VOICE.text = (finalT + interim).trim(); VOICE.alts = alts; }
-    const el = $('#vText'); if (el) el.textContent = (finalT + interim).trim();
+    if (!VOICE || VOICE.editing) return;
+    VOICE.text = (finalT + interim).trim(); VOICE.alts = alts;
+    const el = $('#vText'); if (el) el.value = VOICE.text;
   };
   rec.onerror = (e) => {
-    if (!VOICE || VOICE.done) return;
+    if (!VOICE || VOICE.done || VOICE.editing) return;
     VOICE.done = true; VOICE = null; closeSheet(true);
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') voiceTypeSheet('', 'Microphone is blocked. Allow it in your phone settings, or type here (you can use the keyboard mic).');
     else if (e.error === 'no-speech') toast('I didn’t hear anything. Try again.');
     else voiceTypeSheet('', 'Voice didn’t work here. Type it instead (the keyboard mic works too).');
   };
-  rec.onend = () => { if (VOICE && !VOICE.done) voiceFinish(); };
+  rec.onend = () => { if (VOICE && !VOICE.done && !VOICE.editing) voiceFinish(); };
   try { rec.start(); } catch (e) { VOICE = null; closeSheet(true); voiceTypeSheet(''); }
 }
 function voiceStop() { if (!VOICE || VOICE.done) return; try { VOICE.rec.stop(); } catch (e) { voiceFinish(); } }
@@ -863,7 +868,7 @@ async function voiceConfirm(p) {
   const amt = p.currency === 'USD' ? '$' + Number(p.amount || 0).toLocaleString('en-US') + ' <span class="sub">≈ ' + pkr((p.amount || 0) * p.rate) + '</span>' : pkr(p.amount || 0);
   const rows = [['Type', p.type === 'In' ? 'Money in' : 'Money out'], ['Category', p.category], [p.type === 'In' ? 'Client' : 'Office or personal', p.type === 'In' ? (p.client || '–') : p.scope], ['Note', p.note || '–']];
   const sh = openSheet(p.type === 'In' ? 'Income' : 'Expense',
-    '<div><div class="big ' + (p.type === 'In' ? 't-ok' : '') + '">' + (p.amount ? amt : '<span class="t-bad" style="font-size:20px">No amount heard</span>') + '</div><div class="sub">You said: “' + esc(p.heard) + '”</div></div>' +
+    '<div><div class="big ' + (p.type === 'In' ? 't-ok' : '') + '">' + (p.amount ? amt : '<span class="t-bad" style="font-size:20px">No amount heard</span>') + '</div>' + vcHeard(p.heard) + '</div>' +
     '<div class="card tight" style="box-shadow:none">' + rows.map((r) => '<div class="list-row"><span class="grow sub">' + r[0] + '</span><span class="strong">' + esc(r[1]) + '</span></div>').join('') + '</div>' +
     (ok ? '<div><div class="barbox"><div class="bar" id="vBar" style="width:0%;transition:width 3s linear"></div></div><p class="sub" id="vCount" style="margin:8px 0 0">Saving in 3 seconds…</p></div>' : '<p class="err" style="margin:0">' + (p.amount ? 'Pick a category.' : 'Say the amount again, or edit.') + '</p>') +
     '<div class="row"><button type="button" class="btn sec grow" id="vEdit">Edit</button><button type="button" class="btn sec grow" id="vNo">Cancel</button>' + (ok ? '<button type="button" class="btn pri grow" id="vSave">Save now</button>' : '<button type="button" class="btn pri grow" id="vAgain">Try again</button>') + '</div>');
@@ -949,7 +954,7 @@ function vcSpeak(text) {
   try { speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text.replace(/Rs /g, 'rupees ').replace(/·/g, ',')); u.lang = 'en-IN'; u.rate = 1; speechSynthesis.speak(u); } catch (e) { /* ignore */ }
 }
 function vcAnswer(title, lines, spoken) {
-  const sh = openSheet(title, lines.map((l) => '<p class="' + (l.big ? 'big' : '') + '" style="margin:0">' + l.html + '</p>').join('') +
+  const sh = openSheet(title, (VC_LAST ? vcHeard(VC_LAST) : '') + lines.map((l) => '<p class="' + (l.big ? 'big' : '') + '" style="margin:0">' + l.html + '</p>').join('') +
     '<div class="row"><button type="button" class="btn sec grow" id="vaMute">' + (store.get('voiceSpeak', true) === false ? 'Turn voice on' : 'Mute voice') + '</button><button type="button" class="btn pri grow" id="vaOk">OK</button></div>');
   $('#vaOk', sh).onclick = () => { try { speechSynthesis.cancel(); } catch (e) {} closeSheet(); };
   $('#vaMute', sh).onclick = (e) => { const on = store.get('voiceSpeak', true) === false; store.set('voiceSpeak', on); try { speechSynthesis.cancel(); } catch (x) {} e.currentTarget.textContent = on ? 'Mute voice' : 'Turn voice on'; if (on) vcSpeak(spoken); };
@@ -958,7 +963,7 @@ function vcAnswer(title, lines, spoken) {
 /* confirm card for actions: shows what will happen, runs by itself after 3 s unless you touch it */
 function vcAction(title, rows, run, opts) {
   opts = opts || {};
-  const sh = openSheet(title,
+  const sh = openSheet(title, (VC_LAST ? vcHeard(VC_LAST) : '') +
     (opts.field ? '<label class="field">' + esc(opts.field.label) + (opts.field.multi ? '<textarea class="input" id="vaField" rows="3">' + esc(opts.field.value) + '</textarea>' : '<input class="input" id="vaField" value="' + esc(opts.field.value) + '">') + '</label>' : '') +
     '<div class="card tight" style="box-shadow:none">' + rows.filter((r) => r[1] !== undefined && r[1] !== '').map((r) => '<div class="list-row"><span class="grow sub">' + esc(r[0]) + '</span><span class="strong" style="text-align:right">' + esc(r[1]) + '</span></div>').join('') + '</div>' +
     '<div><div class="barbox"><div class="bar" id="vBar" style="width:0%;transition:width 3s linear"></div></div><p class="sub" id="vCount" style="margin:8px 0 0">Doing it in 3 seconds… touch anything to stop</p></div>' +
@@ -982,12 +987,13 @@ function vcAction(title, rows, run, opts) {
   obs.observe(document.body, { childList: true, subtree: true });
 }
 function vcHelp(heard) {
-  vcAnswer('I didn’t catch that', [{ html: '<span class="sub">You said: “' + esc(heard) + '”</span>' }, { html: 'Try things like:<br>• <b>40 hazar MovesMethod se aaye</b><br>• <b>Is mahine kitna profit hua?</b><br>• <b>Muzammil ko hook ad assign karo, MovesMethod, Friday tak</b><br>• <b>Hook ad v3 revision round 2</b><br>• <b>Shan ki leave approve karo</b><br>• <b>Payroll kholo</b>' }], 'Sorry, I didn’t understand. Try again.');
+  vcAnswer('I didn’t catch that', [{ html: 'Try things like:<br>• <b>40 hazar MovesMethod se aaye</b><br>• <b>Is mahine kitna profit hua?</b><br>• <b>Muzammil ko hook ad assign karo, MovesMethod, Friday tak</b><br>• <b>Hook ad v3 revision round 2</b><br>• <b>Shan ki leave approve karo</b><br>• <b>Payroll kholo</b><br>Say <b>“kya kya pooch sakta hoon?”</b> for all questions.' }], 'Sorry, I didn’t understand. Try again.');
 }
 const VC_SCREENS = [[/\b(payroll|salar(y|ies)|tankhwa)\b/, '#/payroll'], [/\b(leaves?|chutt?i|chhutti)\b/, '#/attendance?leaves'], [/\b(attendance|hazri|haaziri|calendar)\b/, '#/attendance'], [/\binvoices?\b/, 'invoices'], [/\b(clients?)\b/, 'clients'], [/\b(money|paise|paisay|hisab|hisaab|kharche|expenses?)\b/, '#/money'], [/\b(team|editors?)\b/, '#/team'], [/\b(tasks?|notion|deadlines?)\b/, '#/tasks'], [/\b(reports?|excel)\b/, '#/reports'], [/\b(alerts?|notifications?)\b/, '#/alerts'], [/\b(settings?)\b/, '#/settings'], [/\b(budgets?|recurring)\b/, '#/plan'], [/\b(home|dashboard)\b/, '#/home']];
 async function voiceRoute(text, alts) {
+  VC_LAST = text;
   const low = ' ' + text.toLowerCase().replace(/[’']/g, '').replace(/[?.!,]/g, ' $& ') + ' ';
-  const isQuestion = /\?|\b(kitna|kitne|kitni|kaun|kon|kaunse|konse|kaun se|kya|kyaa|how much|how many|who|which|what|batao|bata do|bataiye|btao|status)\b/.test(low);
+  const isQuestion = /\?|\b(kitna|kitne|kitni|kaun|kon|kaunse|konse|kaun se|kya|kyaa|how much|how many|who|which|what|batao|bata do|bataiye|btao|status|kis|kiski|kiska|kiske|kisne|kisko|kahan|kab|baqi|baki|baaki|bacha|bachi|help|madad|tell me|where|when|how)\b/.test(low);
   const wantsScreen = /\b(kholo|khol do|kholdo|dikhao|dikha do|open|show me|le chalo|chalo|go to|par jao|pe jao)\b/.test(low);
   try {
     // 1. open a screen
@@ -1093,13 +1099,16 @@ async function voiceRoute(text, alts) {
     }
     // 11. questions
     if (isQuestion) return vcQuestion(low, person, names);
-    // 12. money in / out
+    // 12. money in / out (one or many)
+    const parts = vcSplit(text);
+    if (parts.length >= 2) return vcMulti(parts, text);
     let p = voiceParse(text, voiceLists());
     if (!p.amount) for (const a of alts || []) { const q = voiceParse(a, voiceLists()); if (q.amount) { p = q; break; } }
+    if (!p.amount && !VOICE_IN.test(low) && !VOICE_OUT.test(low) && (person || /\b(salary|salaries|tankhwa|advance|rank|leaderboard|attendance|hazri|tasks?|profit|munafa|budget|rate|invoices?|kharcha|expense|income|overdue|due)\b/.test(low))) return vcQuestion(low, person, names);
     if (!p.amount && !(VOICE_IN.test(low) || VOICE_OUT.test(low) || VOICE_CATS.some(([c, re]) => re.test(low)) || p.client)) return vcHelp(text);
     return voiceConfirm(p);
   } catch (ex) {
-    vcAnswer('Couldn’t do that', [{ html: '<span class="sub">You said: “' + esc(text) + '”</span>' }, { html: esc(ex instanceof OfflineError ? 'You’re offline. Connect and try again.' : ex.message) }], ex.message);
+    vcAnswer('Couldn’t do that', [{ html: esc(ex instanceof OfflineError ? 'You’re offline. Connect and try again.' : ex.message) }], ex.message);
   }
 }
 async function vcRevision(text, low) {
@@ -1115,7 +1124,7 @@ async function vcRevision(text, low) {
   if (ranked.length && (ranked.length === 1 || ranked[0].s > ranked[1].s)) return doIt(ranked[0].t);
   const pick = (ranked.length ? ranked.map((x) => x.t) : open).slice(0, 6);
   if (!pick.length) throw new Error('No open tasks found in Notion.');
-  const sh = openSheet('Which task?', '<p class="sub" style="margin:0">You said: “' + esc(text) + '”</p><div class="card tight" style="box-shadow:none">' + pick.map((t, i) => '<button type="button" class="list-row" data-i="' + i + '"><div class="grow"><div class="strong ellipsis">' + esc(t.title) + '</div><div class="sub ellipsis">' + esc([t.who, t.client, t.status].filter(Boolean).join(' · ')) + '</div></div></button>').join('') + '</div>');
+  const sh = openSheet('Which task?', vcHeard(text) + '<div class="card tight" style="box-shadow:none">' + pick.map((t, i) => '<button type="button" class="list-row" data-i="' + i + '"><div class="grow"><div class="strong ellipsis">' + esc(t.title) + '</div><div class="sub ellipsis">' + esc([t.who, t.client, t.status].filter(Boolean).join(' · ')) + '</div></div></button>').join('') + '</div>');
   sh.querySelectorAll('[data-i]').forEach((b) => { b.onclick = () => { closeSheet(true); doIt(pick[Number(b.dataset.i)]); }; });
 }
 async function vcAskBoard() {
@@ -1125,15 +1134,340 @@ async function vcAskBoard() {
   const medal = ['🥇', '🥈', '🥉'];
   vcAnswer(b.label + ' leaderboard', top.map((r, i) => ({ html: medal[i] + ' <b>' + esc(r.name) + '</b> · ' + r.pts + ' pts' })), top.map((r, i) => (i + 1) + '. ' + r.name + ', ' + r.pts + ' points').join('. '));
 }
+/* ---------- VOICE: edit text, many entries at once, and questions (free, rules only) ---------- */
+let VC_LAST = '';
+function vcHeard(t) {
+  return '<div class="sub" style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px">You said: “' + esc(t) + '” <button type="button" class="linkbtn" data-vedit>✎ Edit text</button></div>';
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest && e.target.closest('[data-vedit]');
+  if (!b) return;
+  e.preventDefault();
+  try { speechSynthesis.cancel(); } catch (x) { /* ignore */ }
+  closeSheet(true);
+  voiceTypeSheet(VC_LAST, 'Fix the text, then tap Fill it in.');
+});
+/* split "1000 lunch, 1000 petrol aur 20 hazar rent" into separate entries */
+function vcMeaningful(s) {
+  const skip = Object.keys(VOICE_NUM).concat(Object.keys(VOICE_MULT), ['rs', 'rupees', 'rupee', 'rupay', 'rupaye', 'pkr', 'peak', 'dollar', 'dollars', 'usd', 'for', 'ke', 'ki', 'ka', 'ko', 'pe', 'par', 'mein', 'the', 'and', 'aur', 'aaye', 'aaya', 'aayi', 'diye', 'diya', 'mile', 'mila', 'liye', 'liya', 'hain', 'hai', 'tha', 'thi', 'the', 'gaye', 'gaya', 'received', 'paid', 'total', 'kul', 'more', 'aur', 'bhi', 'aaj', 'kal']);
+  return s.toLowerCase().split(/[^a-z]+/).some((w) => w.length >= 3 && skip.indexOf(w) === -1);
+}
+/* "petrol 2000 uber 650" or "1000 for lunch 1000 for petrol": split where a new amount starts */
+function vcSubSplit(s) {
+  const re = /(\$\s*)?\b\d+(\.\d+)?\b(\s*(k|thousand|hazar|hazaar|hajar|lakh|lac|lakhs)\b)?(\s*(rs|rupees?|rupay[ea]?|pkr|dollars?|usd)\b)?/gi;
+  const hits = [];
+  let m;
+  while ((m = re.exec(s))) {
+    const before = s.slice(Math.max(0, m.index - 12), m.index).toLowerCase(), after = s.slice(m.index + m[0].length, m.index + m[0].length + 10).toLowerCase();
+    if (/(rate|@|at)\s*$/.test(before) || /^\s*(tb|gb|mb|kg|inch|ghz|tareekh|tarikh|date|st\b|nd\b|rd\b|th\b|baje|minute|ghante)/.test(after)) continue;
+    const v = voiceAmount(m[0]).amount || 0;
+    if (v < 100 && !m[4]) continue;
+    hits.push({ start: m.index, end: m.index + m[0].length });
+  }
+  if (hits.length < 2) return [s];
+  const gapsOk = hits.slice(1).every((h, i) => vcMeaningful(s.slice(hits[i].end, h.start)));
+  if (!gapsOk) return [s];
+  const wordFirst = vcMeaningful(s.slice(0, hits[0].start));
+  const cuts = wordFirst ? hits.slice(0, -1).map((h) => h.end) : hits.slice(1).map((h) => h.start);
+  const out = []; let from = 0;
+  cuts.forEach((c) => { out.push(s.slice(from, c).trim()); from = c; });
+  out.push(s.slice(from).trim());
+  return out.filter(Boolean);
+}
+function vcSplit(text) {
+  const t = text.replace(/(\d),(?=\d{2,3}\b)/g, '$1');
+  const parts = [].concat(...t.split(/\s*(?:,|;|\n|\.\s+|\band\b|\baur\b|\bphir\b|\bplus\b|\balso\b|\bthen\b|\btatha\b)\s*/i).map((s) => s.trim()).filter(Boolean).map(vcSubSplit));
+  const out = [];
+  let pending = '';
+  parts.forEach((p) => {
+    if (!voiceAmount(p).amount) { pending = (pending + ' ' + p).trim(); return; }
+    if (!vcMeaningful(p) && !pending && out.length) { out[out.length - 1] += ' ' + p; return; }
+    out.push((pending + ' ' + p).trim()); pending = '';
+  });
+  if (pending) { if (out.length) out[out.length - 1] += ' ' + pending; else out.push(pending); }
+  return out;
+}
+async function vcMulti(parts, full) {
+  const lists = voiceLists();
+  const lowFull = ' ' + full.toLowerCase() + ' ';
+  const allIn = VOICE_IN.test(lowFull) && !VOICE_OUT.test(lowFull);
+  const items = parts.map((s) => {
+    const l = ' ' + s.toLowerCase() + ' ';
+    let p = voiceParse(s, lists);
+    if (allIn && !VOICE_IN.test(l) && !VOICE_OUT.test(l) && p.type === 'Out') { p = voiceParse(s + ' aaye', lists); p.note = p.note.replace(/\s*\baaye\b$/i, '').trim(); }
+    return p;
+  });
+  items.forEach((p, i) => { if (i && p.currency === 'PKR' && items[i - 1].currency === 'USD' && !/\b(rs|rupees?|rupay[ea]?|pkr|hazar|hazaar|thousand|lakh|lac|k)\b|\d\s*k\b/i.test(parts[i])) p.currency = 'USD'; });
+  let rate = null;
+  if (items.some((p) => p.currency === 'USD')) { try { const r = store.get('rate'); rate = r && Date.now() - r.t < 6 * 3600 * 1000 ? r.rate : (await api('rate')).rate; store.set('rate', { rate: rate, t: Date.now() }); } catch (e) { rate = 280; } }
+  items.forEach((p) => { if (p.currency === 'USD' && !p.rate) p.rate = rate; });
+  const catOpts = (p) => (p.type === 'In' ? lists.in : lists.out).map((c) => '<option' + (c === p.category ? ' selected' : '') + '>' + esc(c) + '</option>').join('');
+  const rowHtml = (p, i) => '<div class="card tight" data-row="' + i + '" style="box-shadow:none;padding:12px;display:flex;flex-direction:column;gap:8px">' +
+    '<div class="row" style="gap:8px"><button type="button" class="chip" data-type="' + i + '" aria-label="Money in or out, tap to switch" style="min-width:56px">' + (p.type === 'In' ? 'In' : 'Out') + '</button>' +
+    '<span class="sub">' + (p.currency === 'USD' ? '$' : 'Rs') + '</span><input class="input" data-amt="' + i + '" inputmode="decimal" aria-label="Amount" value="' + esc(p.amount || '') + '" style="flex:1;min-width:0">' +
+    '<button type="button" class="iconbtn" data-del="' + i + '" aria-label="Remove this entry">×</button></div>' +
+    '<select class="input" data-cat="' + i + '" aria-label="Category">' + catOpts(p) + '</select>' +
+    '<input class="input" data-note="' + i + '" placeholder="Note" aria-label="Note" value="' + esc(p.note || '') + '">' +
+    (p.type === 'In' && p.client ? '<div class="sub">Client: ' + esc(p.client) + '</div>' : '') + '</div>';
+  const sh = openSheet(items.length + ' entries', vcHeard(full) + '<div id="vmList" class="stack" style="gap:8px">' + items.map(rowHtml).join('') + '</div>' +
+    '<p class="sub" id="vmTotal" style="margin:0"></p>' +
+    '<div><div class="barbox"><div class="bar" id="vBar" style="width:0%;transition:width 5s linear"></div></div><p class="sub" id="vCount" style="margin:8px 0 0">Saving all in 5 seconds… touch anything to stop</p></div>' +
+    '<div class="row"><button type="button" class="btn sec grow" id="vNo">Cancel</button><button type="button" class="btn pri grow" id="vGo">Save all</button></div>');
+  const live = () => items.map((p, i) => ({ p: p, i: i })).filter((x) => !x.p.removed && !x.p.saved);
+  const total = () => {
+    let tin = 0, tout = 0;
+    live().forEach(({ p }) => { const v = (Number(p.amount) || 0) * (p.currency === 'USD' ? p.rate : 1); if (p.type === 'In') tin += v; else tout += v; });
+    $('#vmTotal', sh).textContent = 'Total: ' + (tout ? 'out ' + pkr(tout) : '') + (tin && tout ? ' · ' : '') + (tin ? 'in ' + pkr(tin) : '') + (!tin && !tout ? 'Rs 0' : '');
+    const n = live().length;
+    $('#vGo', sh).textContent = n ? 'Save all (' + n + ')' : 'Nothing to save';
+    $('#vGo', sh).disabled = !n;
+  };
+  let timer = null;
+  const stop = () => { if (!timer) return; clearTimeout(timer); timer = null; const b = $('#vBar', sh); if (b) { b.style.transition = 'none'; b.style.width = '0%'; } const c = $('#vCount', sh); if (c && !c.classList.contains('err')) c.textContent = 'Paused. Check them, then tap Save all.'; };
+  const list = $('#vmList', sh);
+  list.addEventListener('input', (e) => {
+    stop();
+    const t = e.target;
+    if (t.dataset.amt !== undefined) items[Number(t.dataset.amt)].amount = parseFloat(String(t.value).replace(/[^\d.]/g, '')) || 0;
+    if (t.dataset.note !== undefined) items[Number(t.dataset.note)].note = t.value;
+    if (t.dataset.cat !== undefined) items[Number(t.dataset.cat)].category = t.value;
+    total();
+  });
+  list.addEventListener('change', (e) => { if (e.target.dataset.cat !== undefined) { stop(); items[Number(e.target.dataset.cat)].category = e.target.value; } });
+  list.addEventListener('focusin', stop);
+  list.addEventListener('click', (e) => {
+    const d = e.target.closest('[data-del]'), ty = e.target.closest('[data-type]');
+    if (d) { stop(); const i = Number(d.dataset.del); items[i].removed = true; d.closest('[data-row]').remove(); total(); }
+    if (ty) {
+      stop(); const i = Number(ty.dataset.type), p = items[i];
+      p.type = p.type === 'In' ? 'Out' : 'In';
+      const opts = p.type === 'In' ? lists.in : lists.out;
+      if (opts.indexOf(p.category) === -1) p.category = p.type === 'In' ? (opts.indexOf('Client payment') > -1 ? 'Client payment' : opts[0]) : (opts.indexOf('Other') > -1 ? 'Other' : opts[0]);
+      if (p.type === 'Out') p.client = '';
+      ty.textContent = p.type; $('[data-cat="' + i + '"]', sh).innerHTML = catOpts(p); total();
+    }
+  });
+  const saved = [];
+  let running = false;
+  const go = async () => {
+    if (running) return;
+    stop();
+    const todo = live();
+    const bad = todo.find(({ p }) => !(Number(p.amount) > 0) || !p.category);
+    const c = $('#vCount', sh);
+    if (bad) { c.className = 'err'; c.textContent = 'Entry ' + (bad.i + 1) + ' needs an amount and a category.'; return; }
+    running = true;
+    const btn = $('#vGo', sh); busy(btn, true);
+    for (const { p, i } of todo) {
+      try {
+        const j = await api('moneyAdd', { type: p.type, amount: Number(p.amount), currency: p.currency, rate: p.rate, category: p.category, scope: p.scope, client: p.type === 'In' ? p.client : '', note: p.note, date: todayYmd(), receipt: null, from: 'Voice' });
+        p.saved = true; if (j && j.row) saved.push(j.row);
+        const el = $('[data-row="' + i + '"]', sh); if (el) el.remove();
+      } catch (ex) {
+        running = false; busy(btn, false); total();
+        c.className = 'err'; c.textContent = (saved.length ? saved.length + ' saved. ' : '') + (ex instanceof OfflineError ? 'You’re offline. Connect and tap Save all again.' : ex.message);
+        return;
+      }
+    }
+    closeSheet(); vcForget();
+    const n = items.filter((p) => p.saved).length;
+    if (saved.length) toast(n + (n === 1 ? ' entry' : ' entries') + ' saved', 'Undo', async () => {
+      try { for (const r of saved.slice().sort((a, b) => b - a)) await api('moneyDelete', { row: r }); toast('Removed'); vcForget(); route(); } catch (ex) { toast(ex.message); }
+    });
+    else toast(n + ' entries saved');
+    route();
+  };
+  $('#vGo', sh).onclick = go;
+  $('#vNo', sh).onclick = () => { stop(); closeSheet(); };
+  total();
+  requestAnimationFrame(() => { const b = $('#vBar', sh); if (b) b.style.width = '100%'; });
+  timer = setTimeout(() => { if ($('#vGo') && timer) { timer = null; go(); } }, 5000);
+  const obs = new MutationObserver(() => { if (!document.body.contains(sh)) { stop(); obs.disconnect(); } });
+  obs.observe(document.body, { childList: true, subtree: true });
+}
+
+/* ---- questions ---- */
+const VC_MONTH_RE = /\b(january|jan|february|feb|march|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)\b/;
+function vcAddMonths(ym, n) { const d = new Date(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)) - 1 + n, 1); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'); }
+function vcMonthLabel(ym) { return new Date(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)) - 1, 1).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }); }
+function vcPeriod(low) {
+  const now = new Date(); now.setHours(12, 0, 0, 0);
+  const cur = vcMonth();
+  const day = (n) => { const d = new Date(now); d.setDate(d.getDate() + n); return vcYmd(d); };
+  if (/\b(aaj|today)\b/.test(low)) return { kind: 'days', days: [day(0)], months: [cur], label: 'Today' };
+  if (/\b(kal|yesterday)\b/.test(low) && !/\b(kal tak|tomorrow)\b/.test(low)) { const y = day(-1); return { kind: 'days', days: [y], months: [y.slice(0, 7)], label: 'Yesterday' }; }
+  const mon = (now.getDay() + 6) % 7;
+  if (/\b(pichle|pichhle|last|previous|guzishta)\s+(hafte|hafta|week)\b/.test(low)) { const days = []; for (let i = mon + 7; i > mon; i--) days.push(day(-i)); return { kind: 'days', days: days, months: [...new Set(days.map((d) => d.slice(0, 7)))], label: 'Last week' }; }
+  if (/\b(is|iss|this)\s+(hafte|hafta|week)\b/.test(low)) { const days = []; for (let i = mon; i >= 0; i--) days.push(day(-i)); return { kind: 'days', days: days, months: [...new Set(days.map((d) => d.slice(0, 7)))], label: 'This week' }; }
+  if (/\b(pichle|pichhle|last|previous|guzishta)\s+(mahine|mahina|month)\b/.test(low)) { const m = vcAddMonths(cur, -1); return { kind: 'month', month: m, months: [m], label: vcMonthLabel(m) }; }
+  const mm = low.match(VC_MONTH_RE);
+  if (mm) {
+    const idx = VC_MONTHS.indexOf(mm[1].slice(0, 3));
+    let y = now.getFullYear(); if (idx > now.getMonth()) y--;
+    const m = y + '-' + String(idx + 1).padStart(2, '0');
+    if (m !== cur) return { kind: 'month', month: m, months: [m], label: vcMonthLabel(m) };
+  }
+  return { kind: 'month', month: cur, months: [cur], label: 'This month' };
+}
+async function vcMoneyFor(per) {
+  const ds = await Promise.all(per.months.map((m) => vcGet('money.' + m, 'money', { month: m }, 60000)));
+  if (per.kind === 'month') { const d = ds[0]; return { in: d.in, out: d.out, profit: d.profit, office: d.office, personal: d.personal, categories: d.categories || [], list: d.list || [] }; }
+  const list = [].concat(...ds.map((d) => d.list || [])).filter((x) => per.days.indexOf(String(x.date).slice(0, 10)) > -1);
+  const r = { in: 0, out: 0, office: 0, personal: 0, list: list, categories: [] };
+  const cats = {};
+  list.forEach((x) => { const a = Number(x.amount) || 0; if (x.type === 'In') r.in += a; else { r.out += a; cats[x.cat] = (cats[x.cat] || 0) + a; if (x.scope === 'Personal') r.personal += a; else r.office += a; } });
+  r.profit = r.in - r.out;
+  r.categories = Object.keys(cats).map((k) => ({ name: k, amount: cats[k] })).sort((a, b) => b.amount - a.amount);
+  return r;
+}
+function vcCatFrom(low, lists) {
+  const hit = VOICE_CATS.find(([cat, re]) => re.test(low) && lists.out.indexOf(cat) > -1);
+  if (hit) return hit[0];
+  return lists.out.find((c) => c.length > 3 && low.indexOf(' ' + c.toLowerCase()) > -1) || '';
+}
+function vcClientFrom(low, lists) {
+  const flat = low.replace(/[^a-z0-9]/g, '');
+  return (lists.clients || []).find((c) => flat.indexOf(c.toLowerCase().replace(/[^a-z0-9]/g, '')) > -1 || (c.split(/\s+/)[0].length >= 4 && new RegExp('\\b' + c.toLowerCase().split(/\s+/)[0]).test(low))) || '';
+}
+function vcList(items) { return items.length ? items.map((s) => '• ' + esc(s)).join('<br>') : ''; }
+function vcAskHelp() {
+  vcAnswer('What you can ask', [{ html: '<b>Money</b><br>• Is mahine kitna profit / kharcha hua?<br>• Petrol pe kitna gaya? Aaj kitna kharch hua?<br>• Sab se zyada kharcha kahan hua? Aakhri kharcha?<br>• Kis client ne sab se zyada diya? Clients pe kitne baqi?<br>• Budget kitna bacha? Dollar rate?' },
+    { html: '<b>Salary</b><br>• Muzammil ki salary kitni hai? Total salary?<br>• Kis ki salary baqi hai? Abu Talha ka advance?' },
+    { html: '<b>Team</b><br>• Aaj kaun late aaya / nahi aaya? Kitne log aaye?<br>• Sab se zyada late kaun? Shan ne kitne ghante kaam kiya?' },
+    { html: '<b>Tasks</b><br>• Overdue tasks? Aaj kya due hai?<br>• Muzammil ke kitne tasks hain? Revision mein kya hai?<br>• Leaderboard? Muzammil ka rank?' }], 'Here is what you can ask.');
+}
+const vcDate = (x) => dayLabel(String(x.date).slice(0, 10));
 async function vcQuestion(low, person, names) {
   const lists = voiceLists();
-  const client = (lists.clients || []).find((c) => low.replace(/[^a-z0-9]/g, '').indexOf(c.toLowerCase().replace(/[^a-z0-9]/g, '')) > -1 || (c.split(/\s+/)[0].length >= 4 && new RegExp('\\b' + c.toLowerCase().split(/\s+/)[0]).test(low)));
-  if (/\b(leaderboard|rank|ranking|top|first|winner|jeet|aage)\b/.test(low)) return vcAskBoard();
-  if (client && /\b(diya|diye|di|paid|payment|aaye|aaya|mila|mile|income|kitna|kitne)\b/.test(low)) {
-    const d = await api('clients');
-    const c = (d.clients || []).find((x) => x.name === client);
-    const txt = c ? client + ' this month: in ' + pkr(c.income) + ', profit ' + pkr(c.profit) : 'No payments from ' + client + ' this month.';
-    return vcAnswer(client, [{ html: c ? '<span class="t-ok">' + pkr(c.income) + '</span>' : esc(txt), big: !!c }, { html: c ? 'In this month · profit ' + pkr(c.profit) + ' (' + c.margin + '%)' : '' }], txt);
+  const per = vcPeriod(low);
+  const today = vcYmd(new Date());
+  // help
+  if (/\b(kya kya|what can i|help|madad|kya pooch|kya puch|examples?)\b/.test(low)) return vcAskHelp();
+  // dollar rate
+  if (/\b(dollar|usd)\b/.test(low) && /\b(rate|bhaav|bhav|price|kitne ka|kitne ki)\b/.test(low)) {
+    const j = await api('rate');
+    return vcAnswer('Dollar rate', [{ html: '1 USD = ' + pkr(j.rate), big: true }, { html: 'Live rate, updated every few hours.' }], 'One dollar is ' + pkr(j.rate));
+  }
+  // leaderboard and rank
+  if (/\b(leaderboard|rank|ranking|position|number one|top editor|winner|jeet|first kaun|aage kaun|points?|top (par|pe|pr)|sab se aage|number 1)\b/.test(low)) {
+    const b = await api('board');
+    if (person) {
+      const r = (b.rows || []).find((x) => x.name === person);
+      const txt = r ? person + ' is number ' + r.rank + ' with ' + r.pts + ' points in ' + b.label + '.' : person + ' has no points yet in ' + b.label + '.';
+      return vcAnswer(person, [{ html: r ? '#' + r.rank + ' · ' + r.pts + ' pts' : 'No points yet', big: true }, { html: esc(b.label) + (r && r.tasks !== undefined ? ' · ' + r.tasks + ' tasks delivered' : '') }], txt);
+    }
+    return vcAskBoard();
+  }
+  // advances
+  if (/\badvance\b/.test(low)) {
+    const who = person ? [person] : names;
+    const eds = await Promise.all(who.map((n) => vcGet('editor.' + n, 'editor', { name: n }, 60000).catch(() => null)));
+    if (person) {
+      const a = (eds[0] || {}).advance || {};
+      const txt = a.left > 0 ? person + ' still owes ' + pkr(a.left) + ' of a ' + pkr(a.given) + ' advance. ' + pkr(a.cut) + ' is cut each month.' : person + ' has no advance left to repay.';
+      return vcAnswer(person + ' · advance', [{ html: a.left > 0 ? pkr(a.left) + ' left' : 'No advance', big: true }, { html: a.left > 0 ? 'Given ' + pkr(a.given) + ' · repaid ' + pkr(a.repaid) + ' · ' + pkr(a.cut) + ' cut each month' : '' }], txt);
+    }
+    const rows = eds.filter((e) => e && e.advance && e.advance.left > 0);
+    const txt = rows.length ? 'Advances left: ' + rows.map((e) => e.name + ' ' + pkr(e.advance.left)).join(', ') : 'No one has an advance to repay.';
+    return vcAnswer('Salary advances', [{ html: rows.length ? vcList(rows.map((e) => e.name + ': ' + pkr(e.advance.left) + ' left')) : 'No one has an advance to repay.' }], txt);
+  }
+  // salary
+  if (/\b(salary|salaries|tankhwa|tankhwah|tankha|payroll|payslip)\b/.test(low)) {
+    const month = per.kind === 'month' ? per.month : vcMonth();
+    const d = await vcGet('payroll.' + month, 'payroll', { month: month }, 60000);
+    const rows = d.rows || [];
+    if (person) {
+      const r = rows.find((x) => x.name === person);
+      if (!r) return vcAnswer(person, [{ html: 'No salary row for ' + esc(person) + ' in ' + esc(d.label) + '.' }], 'No salary found for ' + person);
+      const paid = r.paid ? 'Paid on ' + dayLabel(r.paid.on) : 'Not paid yet';
+      const txt = person + ', ' + d.label + ': salary ' + pkr(r.salary) + (r.deduction ? ', cuts ' + pkr(r.deduction) : '') + (r.advanceCut ? ', advance cut ' + pkr(r.advanceCut) : '') + '. To pay ' + pkr(r.toPay) + '. ' + paid + '.';
+      return vcAnswer(person + ' · ' + d.label, [{ html: pkr(r.toPay) + ' to pay', big: true },
+        { html: 'Salary ' + pkr(r.salary) + (r.deduction ? ' · cuts ' + pkr(r.deduction) : ' · no cuts') + (r.advanceCut ? ' · advance cut ' + pkr(r.advanceCut) : '') }, { html: '<span class="' + (r.paid ? 't-ok' : 't-late') + '">' + paid + '</span>' }], txt);
+    }
+    const unpaid = rows.filter((r) => !r.paid && r.toPay > 0);
+    if (/\b(baqi|baki|baaki|unpaid|pending|nahi di|nahin di|remaining|kis ki|kiski|kisko|left)\b/.test(low)) {
+      const txt = unpaid.length ? 'Not paid yet: ' + unpaid.map((r) => r.name + ' ' + pkr(r.toPay)).join(', ') : 'Everyone is paid for ' + d.label + '.';
+      return vcAnswer('Salary not paid · ' + d.label, [{ html: unpaid.length ? vcList(unpaid.map((r) => r.name + ': ' + pkr(r.toPay))) : 'Everyone is paid.' }], txt);
+    }
+    const t = d.total || {};
+    const txt = d.label + ': total salaries ' + pkr(t.salary) + ', cuts ' + pkr(t.cuts) + ', to pay ' + pkr(t.toPay) + '. ' + unpaid.length + ' not paid yet.';
+    return vcAnswer('Salaries · ' + d.label, [{ html: pkr(t.toPay) + ' to pay', big: true }, { html: 'Salaries ' + pkr(t.salary) + ' · cuts ' + pkr(t.cuts) }, { html: unpaid.length ? 'Not paid: ' + esc(unpaid.map((r) => r.name).join(', ')) : 'Everyone is paid.' }], txt);
+  }
+  // invoices and money owed
+  if (/\b(invoices?|owe|owed|udhaar|udhar|lene hain|lena hai|receivable)\b/.test(low) || (/\b(baqi|baki|baaki|pending)\b/.test(low) && /\b(clients?|paise|payments?)\b/.test(low))) {
+    const d = await api('invoices');
+    const open = (d.list || []).filter((i) => !i.paid);
+    const od = open.filter((i) => i.days !== null && i.days < 0);
+    const txt = open.length ? 'Clients owe ' + (d.owedUsd ? '$' + Number(d.owedUsd).toLocaleString('en-US') + ', about ' : '') + pkr(d.owedPkr) + '. ' + od.length + ' overdue.' : 'No unpaid invoices.';
+    return vcAnswer('Unpaid invoices', [{ html: open.length ? pkr(d.owedPkr) : 'Nothing owed', big: true },
+      { html: vcList(open.slice(0, 6).map((i) => i.client + ' · ' + (i.currency === 'USD' ? '$' + i.amount : pkr(i.amount)) + (i.days !== null && i.days < 0 ? ' · ' + (-i.days) + ' days overdue' : i.due ? ' · due ' + dayLabel(i.due) : ''))) }], txt);
+  }
+  // budgets
+  if (/\bbudgets?\b/.test(low)) {
+    const d = await api('plan');
+    const bs = d.budgets || [];
+    if (!bs.length) return vcAnswer('Budgets', [{ html: 'No budgets set. Say “food budget 15 hazar” to add one.' }], 'No budgets set.');
+    const lines = bs.map((b) => b.name + ': ' + (b.spent > b.limit ? pkr(b.spent - b.limit) + ' over' : pkr(b.limit - b.spent) + ' left') + ' (' + pkr(b.spent) + ' of ' + pkr(b.limit) + ')');
+    return vcAnswer('Budgets · this month', [{ html: vcList(lines) }], lines.join('. '));
+  }
+  // tasks
+  if (/\b(deliver|delivery|submit)\b/.test(low) && !/\bdue\b/.test(low)) low = low + ' due ';
+  if (/\b(tasks?|kaam|due|overdue|deadlines?|revisions?|notion|videos?)\b/.test(low) && !/\b(ghante|hours)\b/.test(low)) {
+    const d = await api('tasks');
+    const all = d.tasks || [];
+    if (/\boverdue\b/.test(low)) {
+      const od = all.filter((t) => t.overdue && (!person || t.who === person));
+      const txt = od.length ? od.length + ' overdue: ' + od.slice(0, 5).map((t) => t.title + (t.who && !person ? ' (' + t.who + ')' : '')).join(', ') : 'No overdue tasks' + (person ? ' for ' + person : '') + '.';
+      return vcAnswer('Overdue tasks', [{ html: od.length ? vcList(od.slice(0, 8).map((t) => t.title + ' · ' + (t.who || '') + (t.daysLate ? ' · ' + t.daysLate + 'd late' : ''))) : esc(txt) }], txt);
+    }
+    if (/\bdue\b/.test(low)) {
+      const tm = new Date(); tm.setDate(tm.getDate() + 1);
+      const want = /\b(kal|tomorrow)\b/.test(low) ? 'tomorrow' : /\b(hafte|week)\b/.test(low) ? 'this week' : 'today';
+      const due = all.filter((t) => (!person || t.who === person) && t.status !== 'Approved' && (want === 'this week' ? t.thisWeek || String(t.due) === today : String(t.due) === (want === 'today' ? today : vcYmd(tm))));
+      const txt = due.length ? due.length + ' due ' + want + ': ' + due.map((t) => t.title + (t.who && !person ? ' (' + t.who + ')' : '')).join(', ') : 'Nothing due ' + want + '.';
+      return vcAnswer('Due ' + want, [{ html: due.length ? vcList(due.map((t) => t.title + ' · ' + (t.who || '') + (t.due ? ' · ' + dayLabel(t.due) : ''))) : esc(txt) }], txt);
+    }
+    if (/\b(sab se zyada|sabse zyada|most|maximum|max)\b/.test(low) && /\brevisions?\b/.test(low)) {
+      const top = all.filter((t) => t.revisions > 0).sort((a, b) => b.revisions - a.revisions).slice(0, 3);
+      const txt = top.length ? 'Most revisions: ' + top.map((t) => t.title + ', ' + t.revisions).join('; ') : 'No open task has revisions.';
+      return vcAnswer('Most revisions', [{ html: top.length ? vcList(top.map((t) => t.title + ' · ' + t.revisions + ' rounds · ' + (t.who || ''))) : esc(txt) }], txt);
+    }
+    if (/\brevisions?\b/.test(low)) {
+      const rv = all.filter((t) => t.status === 'Revision' && (!person || t.who === person));
+      const txt = rv.length ? rv.length + ' in revision: ' + rv.map((t) => t.title + (t.who && !person ? ' (' + t.who + ')' : '')).join(', ') : 'Nothing is in revision.';
+      return vcAnswer('In revision', [{ html: rv.length ? vcList(rv.map((t) => t.title + ' · ' + (t.who || ''))) : esc(txt) }], txt);
+    }
+    const mine = all.filter((t) => (!person || t.who === person) && t.status !== 'Approved');
+    const by = {}; mine.forEach((t) => { by[t.status] = (by[t.status] || 0) + 1; });
+    const sum = Object.keys(by).map((k) => by[k] + ' ' + k).join(', ');
+    const txt = (person || 'The team') + ' has ' + mine.length + ' open tasks' + (sum ? ': ' + sum : '') + '.';
+    return vcAnswer((person || 'Team') + ' · tasks', [{ html: mine.length + ' open', big: true }, { html: esc(sum) }, { html: vcList(mine.slice(0, 6).map((t) => t.title + (person ? '' : ' · ' + (t.who || '')))) }], txt);
+  }
+  // attendance
+  if (/\b(sab se zyada|sabse zyada|most|kaun zyada)\b/.test(low) && /\b(late|der)\b/.test(low)) {
+    const d = await vcGet('team', 'team', {}, 60000);
+    const top = (d.team || []).filter((p) => p.active !== false && p.lates).sort((a, b) => b.lates - a.lates).slice(0, 3);
+    const txt = top.length ? 'Most late this month: ' + top.map((p) => p.name + ' ' + p.lates + ' times').join(', ') : 'No one was late this month.';
+    return vcAnswer('Most late · this month', [{ html: esc(txt) }], txt);
+  }
+  if (/\b(ghante|hours)\b/.test(low) && !person) {
+    const d = await vcGet('team', 'team', {}, 60000);
+    const top = (d.team || []).filter((p) => p.active !== false).sort((a, b) => (b.hours || 0) - (a.hours || 0));
+    const txt = 'Hours this month: ' + top.map((p) => p.name + ' ' + (p.hours || 0)).join(', ');
+    return vcAnswer('Hours · this month', [{ html: vcList(top.map((p) => p.name + ': ' + (p.hours || 0) + ' h')) }], txt);
+  }
+  if (person && /\b(attendance|hazri|haaziri|lates?|der|absent|chutti|chhutti|leaves?|present|ghante|hours|aaya|aayi|kitni|kitne)\b/.test(low)) {
+    const month = per.kind === 'month' ? per.month : vcMonth();
+    const d = await api('attendance', { month: month, name: person });
+    const t = d.totals;
+    const lab = month === vcMonth() ? 'this month' : vcMonthLabel(month);
+    let txt;
+    if (/\b(ghante|hours)\b/.test(low)) txt = person + ' worked ' + t.hours + ' hours ' + lab + '.';
+    else if (/\b(late|lates|der)\b/.test(low)) txt = person + ' was late ' + t.late + ' times ' + lab + '.';
+    else if (/\babsent\b/.test(low)) txt = person + ' was absent ' + t.absent + ' days ' + lab + '.';
+    else if (/\b(chutti|chhutti|leaves?)\b/.test(low)) txt = person + ' took ' + t.leave + ' leave days ' + lab + '.';
+    else txt = person + ' ' + lab + ': ' + (t.ok + t.late) + ' present, ' + t.late + ' late, ' + t.absent + ' absent, ' + t.leave + ' leave, ' + t.hours + ' hours.';
+    return vcAnswer(person + ' · ' + lab, [{ html: esc(txt) }], txt);
   }
   if (/\b(late|der|lait)\b/.test(low)) {
     const d = await api('home');
@@ -1141,36 +1475,100 @@ async function vcQuestion(low, person, names) {
     const txt = late.length ? 'Late today: ' + late.map((r) => r.name + ' (' + r.status.replace(/^Late\s*/, '') + ')').join(', ') : 'No one was late today.';
     return vcAnswer('Late today', [{ html: esc(txt) }], txt);
   }
-  if (/\b(nahi aaya|nahi aaye|nahin aaya|not in|absent|ghair hazir|nahi aya|kaun nahi|missing)\b/.test(low)) {
+  if (/\b(nahi aaya|nahi aaye|nahin aaya|nahin aaye|not in|absent|ghair hazir|nahi aya|kaun nahi|missing|gayab)\b/.test(low)) {
     const d = await api('home');
     const miss = (d.today.rows || []).filter((r) => r.kind === 'wait' || r.kind === 'absent');
     const txt = !d.today.workday ? 'Today is a day off.' : miss.length ? 'Not in yet: ' + miss.map((r) => r.name).join(', ') : 'Everyone is in.';
     return vcAnswer('Who’s not in', [{ html: esc(txt) }], txt);
   }
-  if (/\b(overdue|due|deadline|deadlines|pending task|tasks?)\b/.test(low)) {
-    const d = await api('tasks');
-    const od = (d.tasks || []).filter((t) => t.overdue);
-    const txt = od.length ? od.length + ' overdue: ' + od.slice(0, 5).map((t) => t.title + (t.who ? ' (' + t.who + ')' : '')).join(', ') : 'No overdue tasks.';
-    return vcAnswer('Overdue tasks', [{ html: esc(txt) }], txt);
+  if (/\b(chutti|chhutti|leave)\b/.test(low) && /\b(aaj|today)\b/.test(low)) {
+    const d = await api('home');
+    const lv = (d.today.rows || []).filter((r) => r.kind === 'leave');
+    const txt = lv.length ? 'On leave today: ' + lv.map((r) => r.name).join(', ') : 'No one is on leave today.';
+    return vcAnswer('On leave today', [{ html: esc(txt) }], txt);
   }
-  if (/\b(leaves?|chutti|chhutti|request)\b/.test(low)) {
+  if (/\b(leaves?|chutti|chhutti|requests?)\b/.test(low)) {
     const d = await api('leaves');
     const pn = d.pending || [];
     const txt = pn.length ? pn.length + ' waiting: ' + pn.map((r) => r.name + ' ' + dayLabel(r.from)).join(', ') : 'No leave requests waiting.';
     return vcAnswer('Leave requests', [{ html: esc(txt) }], txt);
   }
-  if (person && /\b(attendance|hazri|haaziri|lates?|absent|chutti|kitni|kitne|present)\b/.test(low)) {
-    const d = await api('attendance', { month: vcMonth(), name: person });
-    const t = d.totals;
-    const txt = person + ' this month: ' + (t.ok + t.late) + ' present, ' + t.late + ' late, ' + t.absent + ' absent, ' + t.leave + ' leave, ' + t.hours + ' hours.';
-    return vcAnswer(person, [{ html: esc(txt) }], txt);
+  if (/\b(kitne log|kaun kaun|office mein|present|aaye hain|aa gaye|checked in|kitne aaye|kaun aaya)\b/.test(low) && !/\b(paise|rs|rupees?|hazar)\b/.test(low)) {
+    const d = await api('home');
+    const t = d.today;
+    const inn = (t.rows || []).filter((r) => r.kind === 'ok' || r.kind === 'late' || r.kind === 'done');
+    const txt = !t.workday ? 'Today is a day off.' : t.present + ' of ' + t.total + ' are in: ' + inn.map((r) => r.name).join(', ') + '.';
+    return vcAnswer('In the office', [{ html: t.present + ' of ' + t.total, big: true }, { html: esc(inn.map((r) => r.name + ' (' + r.status + ')').join(', ')) }], txt);
   }
-  if (/\b(profit|munafa|kamai|kamaai|income|kharcha|kharche|expense|expenses|spend|spent|paise|money|in|out)\b/.test(low)) {
-    const d = await api('money', { month: vcMonth() });
-    const txt = 'This month: profit ' + pkr(d.profit) + '. In ' + pkr(d.in) + ', out ' + pkr(d.out) + '.';
-    return vcAnswer('This month', [{ html: '<span class="' + (d.profit < 0 ? 't-bad' : 't-ok') + '">' + pkr(d.profit) + '</span>', big: true }, { html: 'Profit · In ' + pkr(d.in) + ' · Out ' + pkr(d.out) }], txt);
+  // clients
+  const client = vcClientFrom(low, lists);
+  if (/\b(kis client|kaunsa client|konsa client|top client|best client|which client|biggest client)\b/.test(low) || (/\bclients?\b/.test(low) && /\b(sab se zyada|sabse zyada|most|top)\b/.test(low))) {
+    const m = await vcMoneyFor(per);
+    const by = {}; m.list.filter((x) => x.type === 'In' && x.client).forEach((x) => { by[x.client] = (by[x.client] || 0) + Number(x.amount); });
+    const top = Object.keys(by).map((k) => [k, by[k]]).sort((a, b) => b[1] - a[1]);
+    const txt = top.length ? per.label + ', top client: ' + top[0][0] + ', ' + pkr(top[0][1]) + '.' : 'No client payments ' + per.label.toLowerCase() + '.';
+    return vcAnswer('Clients · ' + per.label, [{ html: top.length ? vcList(top.slice(0, 5).map((x) => x[0] + ': ' + pkr(x[1]))) : esc(txt) }], txt);
   }
-  return vcHelp(low.trim());
+  if (client) {
+    if (/\b(profit|munafa|margin|cost)\b/.test(low)) {
+      const d = await api('clients');
+      const c = (d.clients || []).find((x) => x.name === client);
+      const txt = c ? client + ' this month: in ' + pkr(c.income) + ', editor cost ' + pkr(c.cost) + ', profit ' + pkr(c.profit) + ' (' + c.margin + '%).' : 'No data for ' + client + ' this month.';
+      return vcAnswer(client, [{ html: c ? pkr(c.profit) + ' profit' : 'No data', big: true }, { html: esc(txt) }], txt);
+    }
+    const m = await vcMoneyFor(per);
+    const pays = m.list.filter((x) => x.type === 'In' && x.client === client);
+    const sum = pays.reduce((a, x) => a + Number(x.amount), 0);
+    const txt = sum ? client + ' paid ' + pkr(sum) + ' ' + per.label.toLowerCase() + ' in ' + pays.length + ' payment' + (pays.length === 1 ? '' : 's') + '.' : 'No payments from ' + client + ' ' + per.label.toLowerCase() + '.';
+    return vcAnswer(client + ' · ' + per.label, [{ html: sum ? '<span class="t-ok">' + pkr(sum) + '</span>' : 'No payments', big: true }, { html: vcList(pays.slice(0, 5).map((x) => vcDate(x) + ' · ' + pkr(x.amount) + (x.original ? ' (' + x.original + ')' : ''))) }], txt);
+  }
+  // money
+  const m = await vcMoneyFor(per);
+  const lab = per.label;
+  const ll = lab.toLowerCase();
+  if (/\b(aakhri|akhri|last|latest|recent)\b/.test(low) && !/\b(hafte|week|mahine|month)\b/.test(low)) {
+    const wantIn = /\b(income|aaya|aaye|payment|mila)\b/.test(low) && !/\b(kharcha|kharch|expense)\b/.test(low);
+    const wantOut = /\b(kharcha|kharch|expense)\b/.test(low);
+    const xs = m.list.filter((x) => (wantIn ? x.type === 'In' : wantOut ? x.type === 'Out' : true)).sort((a, b) => String(b.date).localeCompare(String(a.date)) || (b.row || 0) - (a.row || 0));
+    const x = xs[0];
+    if (!x) return vcAnswer('Last entry', [{ html: 'Nothing yet this month.' }], 'Nothing yet this month.');
+    const txt = 'Last ' + (x.type === 'In' ? 'income' : 'expense') + ': ' + pkr(x.amount) + ', ' + (x.note || x.cat) + ', on ' + vcDate(x) + '.';
+    return vcAnswer('Last ' + (x.type === 'In' ? 'income' : 'expense'), [{ html: pkr(x.amount), big: true }, { html: esc([x.cat, x.client, x.note, vcDate(x)].filter(Boolean).join(' · ')) }], txt);
+  }
+  if (/\b(sab se bada|sabse bada|biggest|largest|sab se mehnga|sabse mehnga)\b/.test(low)) {
+    const x = m.list.filter((y) => y.type === 'Out').sort((a, b) => b.amount - a.amount)[0];
+    const txt = x ? 'Biggest expense ' + ll + ': ' + pkr(x.amount) + ', ' + (x.note || x.cat) + '.' : 'No expenses ' + ll + '.';
+    return vcAnswer('Biggest expense · ' + lab, [{ html: x ? pkr(x.amount) : 'None', big: true }, { html: x ? esc([x.cat, x.note, vcDate(x)].filter(Boolean).join(' · ')) : '' }], txt);
+  }
+  const cat = vcCatFrom(low, lists);
+  if (cat && !/\b(profit|munafa)\b/.test(low)) {
+    const c = m.categories.find((x) => x.name === cat);
+    const n = m.list.filter((x) => x.type === 'Out' && x.cat === cat).length;
+    const txt = c ? cat + ' ' + ll + ': ' + pkr(c.amount) + (n ? ' in ' + n + ' entr' + (n === 1 ? 'y' : 'ies') : '') + '.' : 'Nothing spent on ' + cat + ' ' + ll + '.';
+    return vcAnswer(cat + ' · ' + lab, [{ html: c ? pkr(c.amount) : 'Rs 0', big: true }, { html: esc(txt) }], txt);
+  }
+  if (/\b(kahan|kis cheez|kis pe|kis par|category|categories|where|sab se zyada|sabse zyada|most)\b/.test(low) && /\b(kharcha|kharch|kharche|expense|expenses|spend|spent|gaya|gaye|paise)\b/.test(low)) {
+    const top = m.categories.slice(0, 4);
+    const txt = top.length ? 'Most spent ' + ll + ': ' + top.map((c) => c.name + ' ' + pkr(c.amount)).join(', ') + '.' : 'No expenses ' + ll + '.';
+    return vcAnswer('Where money went · ' + lab, [{ html: top.length ? vcList(top.map((c) => c.name + ': ' + pkr(c.amount))) : esc(txt) }], txt);
+  }
+  if (/\b(personal|ghar|office)\b/.test(low) && !/\b(profit|munafa|income)\b/.test(low)) {
+    const txt = lab + ': office ' + pkr(m.office) + ', personal ' + pkr(m.personal) + '.';
+    return vcAnswer('Office vs personal · ' + lab, [{ html: 'Office ' + pkr(m.office) }, { html: 'Personal ' + pkr(m.personal) }], txt);
+  }
+  if (/\b(income|kamai|kamaai|aaya|aaye|aayi|mila|mile|received|earned|revenue|sales?)\b/.test(low) && !/\b(profit|munafa|bachat)\b/.test(low)) {
+    const txt = lab + ': income ' + pkr(m.in) + '.';
+    return vcAnswer('Income · ' + lab, [{ html: '<span class="t-ok">' + pkr(m.in) + '</span>', big: true }], txt);
+  }
+  if (/\b(kharcha|kharch|kharche|expense|expenses|spend|spent|gaya|gaye|lage|laga)\b/.test(low) && !/\b(profit|munafa|bachat)\b/.test(low)) {
+    const txt = lab + ': spent ' + pkr(m.out) + '. Office ' + pkr(m.office) + ', personal ' + pkr(m.personal) + '.';
+    return vcAnswer('Spent · ' + lab, [{ html: pkr(m.out), big: true }, { html: 'Office ' + pkr(m.office) + ' · personal ' + pkr(m.personal) }], txt);
+  }
+  if (/\b(profit|munafa|bachat|bacha|bache|net|paise|money|hisab|hisaab|kitna hua|status)\b/.test(low)) {
+    const txt = lab + ': profit ' + pkr(m.profit) + '. In ' + pkr(m.in) + ', out ' + pkr(m.out) + '.';
+    return vcAnswer(lab, [{ html: '<span class="' + (m.profit < 0 ? 't-bad' : 't-ok') + '">' + pkr(m.profit) + '</span>', big: true }, { html: 'Profit · In ' + pkr(m.in) + ' · Out ' + pkr(m.out) }], txt);
+  }
+  return vcHelp(VC_LAST || low.trim());
 }
 
 /* ---------- LOCK and LOGIN screens ---------- */
